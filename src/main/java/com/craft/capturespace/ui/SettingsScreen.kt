@@ -81,36 +81,36 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
     var lead by remember { mutableIntStateOf(s.reminderLeadMinutes) }
 
     Column(Modifier.fillMaxSize().background(t.bg)) {
-        TopBar("Settings", nav)
+        TopBar("Ajustes", nav)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
 
             // ---------------- Profile ----------------
-            Group("Profile picture") {
+            Group("Foto de perfil") {
                 AvatarPicker()
             }
 
             // ---------------- AI ----------------
-            Group("AI analysis") {
+            Group("Análisis con IA") {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.card2).padding(12.dp)) {
                     Column {
-                        Text(if (LocalAi.ready && LocalAi.proven) "On-device AI: ready" else if (LocalAi.ready) "On-device AI: installed, not checked yet" else "On-device AI: not set up", color = t.text, fontWeight = FontWeight.Medium)
+                        Text(if (LocalAi.ready && LocalAi.proven) "IA en el dispositivo: lista" else if (LocalAi.ready) "IA en el dispositivo: instalada, aún sin comprobar" else "IA en el dispositivo: no configurada", color = t.text, fontWeight = FontWeight.Medium)
                         Text(LocalAi.statusLine, color = t.text2, fontSize = 12.sp)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Pill("Manage on-device models", { nav.push(Screen.Models) }, Modifier.fillMaxWidth(), filled = false)
+                Pill("Gestionar modelos en el dispositivo", { nav.push(Screen.Models) }, Modifier.fillMaxWidth(), filled = false)
                 Spacer(Modifier.height(6.dp))
-                Toggle("Analyse new captures automatically", "Runs on this phone. Results may be wrong.", auto) { auto = it; s.autoAnalyze = it }
+                Toggle("Analizar nuevas capturas automáticamente", "Se ejecuta en este teléfono. Los resultados pueden ser incorrectos.", auto) { auto = it; s.autoAnalyze = it }
             }
 
             // ---------------- Shortcuts ----------------
-            Group("Capture shortcuts") {
+            Group("Atajos de captura") {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.card2).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Key shortcut service", color = t.text, fontWeight = FontWeight.Medium)
-                        Text(if (serviceOn) "On" else "Needed for volume-down, floating button and screen capture", color = t.text2, fontSize = 12.sp)
+                        Text("Servicio de atajos de teclas", color = t.text, fontWeight = FontWeight.Medium)
+                        Text(if (serviceOn) "Activado" else "Necesario para bajar volumen, el botón flotante y la captura de pantalla", color = t.text2, fontSize = 12.sp)
                     }
-                    Pill(if (serviceOn) "Manage" else "Turn on", {
+                    Pill(if (serviceOn) "Gestionar" else "Activar", {
                         if (serviceOn) open(ctx, Intent(SysSettings.ACTION_ACCESSIBILITY_SETTINGS)) else disclose = true
                     }, filled = !serviceOn)
                 }
@@ -119,14 +119,14 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                     // person allows it themselves in App info. This only explains Android's own steps.
                     Spacer(Modifier.height(8.dp))
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.YellowTint).padding(12.dp)) {
-                        Text("Seeing \"App was denied access\" or \"Restricted setting\"?", color = Palette.InputText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text("¿Ves \"Acceso denegado a la aplicación\" o \"Ajuste restringido\"?", color = Palette.InputText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                         Text(RESTRICTED_STEPS, color = Palette.InputText, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                         Row(Modifier.padding(top = 8.dp)) {
-                            Pill("Open app info", {
+                            Pill("Abrir información de la app", {
                                 open(ctx, Intent(SysSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)))
                             })
                             Spacer(Modifier.width(8.dp))
-                            Pill("Accessibility", { open(ctx, Intent(SysSettings.ACTION_ACCESSIBILITY_SETTINGS)) }, filled = false)
+                            Pill("Accesibilidad", { open(ctx, Intent(SysSettings.ACTION_ACCESSIBILITY_SETTINGS)) }, filled = false)
                         }
                     }
                 }
@@ -135,58 +135,58 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                     onDismiss = { disclose = false },
                 )
                 Spacer(Modifier.height(6.dp))
-                Toggle("Volume-down shortcut", "Double-press volume-down quickly, or press and hold it.", volume) { volume = it; s.volumeShortcut = it }
+                Toggle("Atajo de bajar volumen", "Pulsa dos veces bajar volumen rápidamente, o mantén pulsado.", volume) { volume = it; s.volumeShortcut = it }
                 if (volume) {
-                    Choice("Double-press", dbl, listOf("screenshot" to "Capture the screen", "open" to "Open the capture menu")) { dbl = it; s.doublePressAction = it }
-                    Choice("Press and hold", hold, listOf("voice" to "Record a voice capture", "none" to "Nothing (normal volume)")) { hold = it; s.holdAction = it }
+                    Choice("Doble pulsación", dbl, listOf("screenshot" to "Capturar la pantalla", "open" to "Abrir el menú de captura")) { dbl = it; s.doublePressAction = it }
+                    Choice("Mantener pulsado", hold, listOf("voice" to "Grabar una captura de voz", "none" to "Nada (volumen normal)")) { hold = it; s.holdAction = it }
                 }
-                Toggle("Floating button", "Tap for menu, hold to capture, drag to move.", floating) { floating = it; s.floatingButton = it }
-                Toggle("Notification shortcut", "A quiet notification with Screen, Voice and Note buttons.", notif) {
+                Toggle("Botón flotante", "Toca para el menú, mantén para capturar, arrastra para mover.", floating) { floating = it; s.floatingButton = it }
+                Toggle("Atajo de notificación", "Una notificación discreta con botones de Pantalla, Voz y Nota.", notif) {
                     notif = it; s.notificationShortcut = it
                     if (it) Notifications.showShortcut(ctx) else Notifications.hideShortcut(ctx)
                 }
                 Spacer(Modifier.height(6.dp))
-                ActionRow("Quick Settings tile", "Add the Capture tile to your quick settings panel.", "Add tile") { requestTile(ctx) }
-                ActionRow("Home screen shortcuts", "Pin a capture shortcut to your home screen.", "Pin") { pinShortcut(ctx) }
+                ActionRow("Mosaico de ajustes rápidos", "Añade el mosaico Captura a tu panel de ajustes rápidos.", "Añadir mosaico") { requestTile(ctx) }
+                ActionRow("Atajos de pantalla de inicio", "Fija un atajo de captura en tu pantalla de inicio.", "Fijar") { pinShortcut(ctx) }
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.card2).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Power button / assistant", color = t.text, fontWeight = FontWeight.Medium)
+                        Text("Botón de encendido / asistente", color = t.text, fontWeight = FontWeight.Medium)
                         Text(
-                            if (assistantOn) "On. Hold the power button to capture."
-                            else "Set as digital assistant to capture with the power button.",
+                            if (assistantOn) "Activado. Mantén el botón de encendido para capturar."
+                            else "Configúralo como asistente digital para capturar con el botón de encendido.",
                             color = t.text2, fontSize = 12.sp
                         )
                     }
-                    Pill(if (assistantOn) "Manage" else "Set up", { openAssistantSettings(ctx) }, filled = !assistantOn)
+                    Pill(if (assistantOn) "Gestionar" else "Configurar", { openAssistantSettings(ctx) }, filled = !assistantOn)
                 }
-                Choice("Assistant opens", assist, listOf("menu" to "The capture menu", "screenshot" to "Capture the screen", "voice" to "Voice recording", "note" to "A new note")) { assist = it; s.assistAction = it }
-                Toggle("Haptic feedback", "A soft tap on buttons and shortcuts.", haptics) { haptics = it; s.haptics = it }
+                Choice("El asistente abre", assist, listOf("menu" to "El menú de captura", "screenshot" to "Capturar la pantalla", "voice" to "Grabación de voz", "note" to "Una nueva nota")) { assist = it; s.assistAction = it }
+                Toggle("Vibración táctil", "Una vibración suave en botones y atajos.", haptics) { haptics = it; s.haptics = it }
             }
 
             // ---------------- Photos ----------------
-            Group("Photos") {
+            Group("Fotos") {
                 var mediaLoc by remember(tick) { mutableStateOf(Build.VERSION.SDK_INT < 29 || ctx.checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
                 val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { mediaLoc = it }
-                ActionRow("Photo locations",
-                    if (mediaLoc) "On. Shows where a photo was taken."
-                    else "Show where a photo was taken. Android asks for photos access.",
-                    if (mediaLoc) "Manage" else "Allow") {
+                ActionRow("Ubicaciones de fotos",
+                    if (mediaLoc) "Activado. Muestra dónde se tomó una foto."
+                    else "Muestra dónde se tomó una foto. Android solicita acceso a las fotos.",
+                    if (mediaLoc) "Gestionar" else "Permitir") {
                     if (mediaLoc) open(ctx, Intent(SysSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)))
                     else ask.launch(android.Manifest.permission.ACCESS_MEDIA_LOCATION)
                 }
             }
 
             // ---------------- Links ----------------
-            Group("Links") {
-                Toggle("Fetch previews for links I share",
-                    "Reads the public page only. Private or login posts are skipped.",
+            Group("Enlaces") {
+                Toggle("Obtener vistas previas de los enlaces que comparto",
+                    "Solo lee la página pública. Se omiten las publicaciones privadas o con inicio de sesión.",
                     linkPreviews) { linkPreviews = it; s.linkPreviews = if (it) "on" else "off" }
             }
 
             // ---------------- Tasks ----------------
-            Group("Tasks and events") {
-                Toggle("Reminders", "Notify me before events and tasks with a time.", reminders) {
+            Group("Tareas y eventos") {
+                Toggle("Recordatorios", "Avísame antes de los eventos y tareas con hora.", reminders) {
                     reminders = it; s.reminders = it
                     if (it && Build.VERSION.SDK_INT >= 31) {
                         val am = ctx.getSystemService(android.app.AlarmManager::class.java)
@@ -194,27 +194,27 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                     }
                     Reminders.rescheduleAll(ctx)
                 }
-                if (reminders) Choice("Remind me", lead.toString(), listOf("0" to "At the time", "5" to "5 minutes before", "10" to "10 minutes before", "30" to "30 minutes before", "60" to "1 hour before")) {
+                if (reminders) Choice("Avisarme", lead.toString(), listOf("0" to "A la hora", "5" to "5 minutos antes", "10" to "10 minutos antes", "30" to "30 minutos antes", "60" to "1 hora antes")) {
                     lead = it.toInt(); s.reminderLeadMinutes = lead; Reminders.rescheduleAll(ctx)
                 }
             }
 
             // ---------------- Look ----------------
-            Group("Display") {
-                Choice("Theme", theme.toString(), listOf("0" to "Follow system", "1" to "Light", "2" to "Dark")) { theme = it.toInt(); s.theme = theme; onTheme(theme) }
-                Toggle("Show filters in Library", "Screenshots, Voice and Notes filters above your captures.", filters) { filters = it; s.showFilters = it }
+            Group("Pantalla") {
+                Choice("Tema", theme.toString(), listOf("0" to "Seguir al sistema", "1" to "Claro", "2" to "Oscuro")) { theme = it.toInt(); s.theme = theme; onTheme(theme) }
+                Toggle("Mostrar filtros en la biblioteca", "Filtros de Capturas de pantalla, Voz y Notas encima de tus capturas.", filters) { filters = it; s.showFilters = it }
             }
 
             // ---------------- Storage ----------------
-            Group("Storage") {
-                Text("Everything stays on this phone.", color = t.text2, fontSize = 13.sp)
+            Group("Almacenamiento") {
+                Text("Todo permanece en este teléfono.", color = t.text2, fontSize = 13.sp)
                 Spacer(Modifier.height(8.dp))
-                ActionRow("Trash", "Deleted captures stay here for 30 days.", "Open") { nav.push(Screen.Trash) }
+                ActionRow("Papelera", "Las capturas eliminadas permanecen aquí durante 30 días.", "Abrir") { nav.push(Screen.Trash) }
             }
 
-            Group("About") {
+            Group("Acerca de") {
                 Text("Open Essential " + versionName(ctx), color = t.text)
-                Text("Independent app. Not affiliated with any phone maker.", color = t.text2, fontSize = 13.sp)
+                Text("Aplicación independiente. No afiliada a ningún fabricante de teléfonos.", color = t.text2, fontSize = 13.sp)
             }
             Spacer(Modifier.height(40.dp))
         }
@@ -223,11 +223,11 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
 
 
 /** Android's own steps to allow a restricted setting for an app installed from a file. */
-private const val RESTRICTED_STEPS = """Android blocks this for apps installed from a file until you allow it:
-1. Try to turn on "Open Essential buttons" in Accessibility once, and close the message.
-2. Tap Open app info, then the ⋮ menu at the top right, then "Allow restricted settings", and confirm with your PIN or fingerprint.
-3. Go back to Accessibility, open "Open Essential buttons" and turn it on.
-If you don't see the ⋮ menu, do step 1 first; it only appears after Android has blocked the app once."""
+private const val RESTRICTED_STEPS = """Android bloquea esto para las aplicaciones instaladas desde un archivo hasta que lo permitas:
+1. Intenta activar "Open Essential buttons" en Accesibilidad una vez y cierra el mensaje.
+2. Toca Abrir información de la app, luego el menú ⋮ de arriba a la derecha, luego "Permitir ajustes restringidos" y confirma con tu PIN o huella.
+3. Vuelve a Accesibilidad, abre "Open Essential buttons" y actívalo.
+Si no ves el menú ⋮, haz primero el paso 1; solo aparece después de que Android haya bloqueado la aplicación una vez."""
 
 @Composable
 private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -284,7 +284,7 @@ private fun ActionRow(title: String, sub: String, button: String, onClick: () ->
 
 private fun open(ctx: Context, i: Intent) {
     try { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    catch (e: Exception) { Toast.makeText(ctx, "This setting isn't available on this phone.", Toast.LENGTH_SHORT).show() }
+    catch (e: Exception) { Toast.makeText(ctx, "Este ajuste no está disponible en este teléfono.", Toast.LENGTH_SHORT).show() }
 }
 
 fun keyServiceEnabled(ctx: Context): Boolean {
@@ -318,27 +318,27 @@ private fun requestTile(ctx: Context) {
             AndroidIcon.createWithResource(ctx, R.drawable.ic_tile), ctx.mainExecutor
         ) { code ->
             val msg = when (code) {
-                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Tile added."
-                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "The tile is already in quick settings."
-                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "Tile not added."
-                else -> "Open quick settings, tap the edit (pencil) button and drag the Capture tile in."
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Mosaico añadido."
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "El mosaico ya está en los ajustes rápidos."
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "Mosaico no añadido."
+                else -> "Abre los ajustes rápidos, toca el botón de editar (lápiz) y arrastra el mosaico Captura."
             }
             Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
         }
     } else {
-        Toast.makeText(ctx, "Open quick settings, tap the edit (pencil) button and drag the Capture tile in.", Toast.LENGTH_LONG).show()
+        Toast.makeText(ctx, "Abre los ajustes rápidos, toca el botón de editar (lápiz) y arrastra el mosaico Captura.", Toast.LENGTH_LONG).show()
     }
 }
 
 private fun pinShortcut(ctx: Context) {
     val sm = ctx.getSystemService(ShortcutManager::class.java)
     if (sm == null || !sm.isRequestPinShortcutSupported) {
-        Toast.makeText(ctx, "Your launcher doesn't support pinned shortcuts. Long-press the app icon instead.", Toast.LENGTH_LONG).show(); return
+        Toast.makeText(ctx, "Tu launcher no admite atajos fijados. Mantén pulsado el icono de la aplicación.", Toast.LENGTH_LONG).show(); return
     }
     val intent = Intent(CaptureActivity.ACTION).setClass(ctx, CaptureActivity::class.java).putExtra("mode", "menu")
     val info = ShortcutInfo.Builder(ctx, "pin_capture")
-        .setShortLabel("Capture")
-        .setLongLabel("Capture to space")
+        .setShortLabel("Captura")
+        .setLongLabel("Capturar al espacio")
         .setIcon(AndroidIcon.createWithResource(ctx, R.mipmap.ic_launcher))
         .setIntent(intent)
         .build()

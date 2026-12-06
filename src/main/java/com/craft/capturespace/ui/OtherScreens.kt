@@ -40,7 +40,7 @@ import kotlinx.coroutines.withContext
 fun TopBar(title: String, nav: Nav, actions: @Composable RowScope.() -> Unit = {}) {
     val t = LocalTones.current
     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(Ico.Back, { nav.pop() }, description = "Back")
+        IconButton(Ico.Back, { nav.pop() }, description = "Atrás")
         Text(title, color = t.text, fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         actions()
     }
@@ -68,7 +68,7 @@ fun SearchScreen(nav: Nav) {
         // Tasks and events whose title has the words searched for, as in the original's search.
         tasks = withContext(Dispatchers.IO) {
             com.craft.capturespace.App.instance.repo.items().filter {
-                !it.done && com.craft.capturespace.ai.TextSearch.match(submitted, listOf(com.craft.capturespace.ai.TextSearch.Field("Task", it.title, 1))) != null
+                !it.done && com.craft.capturespace.ai.TextSearch.match(submitted, listOf(com.craft.capturespace.ai.TextSearch.Field("Tarea", it.title, 1))) != null
             }.take(6)
         }
         busy = false
@@ -76,18 +76,18 @@ fun SearchScreen(nav: Nav) {
     Column(Modifier.fillMaxSize().background(t.bg).statusBarsPadding()) {
         // As in the original: "← Search" at the top, results in the middle, the field at the bottom.
         Row(Modifier.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(Ico.Back, { nav.pop() }, description = "Back")
-            Text("Search", color = t.text, fontSize = 20.sp)
+            IconButton(Ico.Back, { nav.pop() }, description = "Atrás")
+            Text("Buscar", color = t.text, fontSize = 20.sp)
         }
         val r = result
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (busy) item { Row(verticalAlignment = Alignment.CenterVertically) { Pulse(); Spacer(Modifier.width(8.dp)); Text("Searching your space…", color = t.text2) } }
-            else if (r == null) item { Text("Enter keyword or description of what you're trying to find. Ask a question to get an answer from your captures.", color = t.text3, fontSize = 14.sp) }
+            if (busy) item { Row(verticalAlignment = Alignment.CenterVertically) { Pulse(); Spacer(Modifier.width(8.dp)); Text("Buscando en tu espacio…", color = t.text2) } }
+            else if (r == null) item { Text("Introduce una palabra clave o una descripción de lo que buscas. Haz una pregunta para obtener una respuesta de tus capturas.", color = t.text3, fontSize = 14.sp) }
             else {
                 r.answer?.let { a ->
                     item {
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(t.card).padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) { Icon(Ico.Sparkle, Palette.Yellow, 16.dp); Spacer(Modifier.width(6.dp)); SectionLabel("Answer") }
+                            Row(verticalAlignment = Alignment.CenterVertically) { Icon(Ico.Sparkle, Palette.Yellow, 16.dp); Spacer(Modifier.width(6.dp)); SectionLabel("Respuesta") }
                             Spacer(Modifier.height(8.dp))
                             Text(a, color = t.text, fontSize = 15.sp, lineHeight = 22.sp)
                             Spacer(Modifier.height(10.dp))
@@ -97,7 +97,7 @@ fun SearchScreen(nav: Nav) {
                 }
                 r.note?.let { item { Text(it, color = t.text3, fontSize = 12.sp) } }
                 if (tasks.isNotEmpty()) item {
-                    SectionLabel("Tasks")
+                    SectionLabel("Tareas")
                     Spacer(Modifier.height(8.dp))
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(t.card).padding(vertical = 4.dp)) {
                         tasks.forEach { it ->
@@ -112,8 +112,8 @@ fun SearchScreen(nav: Nav) {
                         }
                     }
                 }
-                if (r.cards.isEmpty() && tasks.isEmpty()) item { EmptyState("NO RESULTS", "No results match your search query", Modifier.padding(top = 30.dp)) }
-                if (r.cards.isNotEmpty()) item { SectionLabel(if (r.answer != null) "Sources" else "Captures") }
+                if (r.cards.isEmpty() && tasks.isEmpty()) item { EmptyState("SIN RESULTADOS", "Ningún resultado coincide con tu búsqueda", Modifier.padding(top = 30.dp)) }
+                if (r.cards.isNotEmpty()) item { SectionLabel(if (r.answer != null) "Fuentes" else "Capturas") }
                 // Two columns of capture cards, as in the original's search results.
                 val pairs = r.cards.withIndex().chunked(cols)
                 itemsIndexed_(pairs) { _, pair ->
@@ -153,14 +153,14 @@ fun SearchScreen(nav: Nav) {
             TextField(
                 value = query, onValueChange = { query = it },
                 modifier = Modifier.weight(1f).focusRequester(fr),
-                placeholder = { Text("Ask or search space...") },
+                placeholder = { Text("Pregunta o busca en tu espacio...") },
                 singleLine = true,
                 colors = TextFieldDefaults.colors(focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent, unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
                     focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent, unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submitted = query.trim(); kb?.hide() }),
             )
-            if (query.isNotEmpty()) IconButton(Ico.Close, { query = "" }, description = "Clear")
+            if (query.isNotEmpty()) IconButton(Ico.Close, { query = "" }, description = "Borrar")
         }
     }
 }
@@ -188,11 +188,11 @@ fun CollectionScreen(nav: Nav, id: Long) {
     val c = col
     Column(Modifier.fillMaxSize().background(t.bg)) {
         TopBar(c?.name ?: "", nav) {
-            IconButton(Ico.Edit, { rename = true }, description = "Edit")
-            IconButton(Ico.Trash, { remove = true }, description = "Remove collection")
+            IconButton(Ico.Edit, { rename = true }, description = "Editar")
+            IconButton(Ico.Trash, { remove = true }, description = "Eliminar colección")
         }
         val list = cards ?: return@Column
-        if (list.isEmpty()) EmptyState("EMPTY", "No captures in this collection yet. Open a capture and choose Add to collection.", Modifier.padding(top = 60.dp))
+        if (list.isEmpty()) EmptyState("VACÍO", "Aún no hay capturas en esta colección. Abre una captura y elige Añadir a colección.", Modifier.padding(top = 60.dp))
         LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(gridColumns()), contentPadding = PaddingValues(12.dp),
             verticalItemSpacing = 10.dp, horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -207,26 +207,26 @@ fun CollectionScreen(nav: Nav, id: Long) {
         var err by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { rename = false }, containerColor = t.card,
-            title = { Text("Collection title") },
-            text = { Column { OutlinedTextField(v, { v = it; err = false }, singleLine = true); if (err) Text("There is already a collection with that name", color = Palette.Red, fontSize = 12.sp) } },
-            confirmButton = { TextButton(onClick = { if (repo.renameCollection(id, v)) rename = false else err = true }) { Text("Save", color = t.text) } },
-            dismissButton = { TextButton(onClick = { rename = false }) { Text("Cancel", color = t.text2) } }
+            title = { Text("Título de la colección") },
+            text = { Column { OutlinedTextField(v, { v = it; err = false }, singleLine = true); if (err) Text("Ya existe una colección con ese nombre", color = Palette.Red, fontSize = 12.sp) } },
+            confirmButton = { TextButton(onClick = { if (repo.renameCollection(id, v)) rename = false else err = true }) { Text("Guardar", color = t.text) } },
+            dismissButton = { TextButton(onClick = { rename = false }) { Text("Cancelar", color = t.text2) } }
         )
     }
     if (remove) AlertDialog(
         onDismissRequest = { remove = false }, containerColor = t.card,
-        title = { Text("Are you sure to remove?") },
-        text = { Text("Captures inside this collection will not be deleted.") },
-        confirmButton = { TextButton(onClick = { remove = false; repo.deleteCollection(id); nav.pop() }) { Text("Remove", color = Palette.Red) } },
-        dismissButton = { TextButton(onClick = { remove = false }) { Text("Cancel", color = t.text2) } }
+        title = { Text("¿Seguro que quieres eliminar?") },
+        text = { Text("Las capturas dentro de esta colección no se eliminarán.") },
+        confirmButton = { TextButton(onClick = { remove = false; repo.deleteCollection(id); nav.pop() }) { Text("Eliminar", color = Palette.Red) } },
+        dismissButton = { TextButton(onClick = { remove = false }) { Text("Cancelar", color = t.text2) } }
     )
     removeCard?.let { cid ->
         AlertDialog(
             onDismissRequest = { removeCard = null }, containerColor = t.card,
-            title = { Text("Remove from collection?") },
-            text = { Text("Removing this capture from the collection will not delete the capture itself.") },
-            confirmButton = { TextButton(onClick = { repo.removeFromCollection(cid, id); removeCard = null }) { Text("Remove", color = Palette.Red) } },
-            dismissButton = { TextButton(onClick = { removeCard = null }) { Text("Cancel", color = t.text2) } }
+            title = { Text("¿Quitar de la colección?") },
+            text = { Text("Quitar esta captura de la colección no eliminará la captura en sí.") },
+            confirmButton = { TextButton(onClick = { repo.removeFromCollection(cid, id); removeCard = null }) { Text("Quitar", color = Palette.Red) } },
+            dismissButton = { TextButton(onClick = { removeCard = null }) { Text("Cancelar", color = t.text2) } }
         )
     }
 }
@@ -240,30 +240,30 @@ fun TrashScreen(nav: Nav) {
     val cards by repoState { it.trash() }
     var emptyAll by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(t.bg)) {
-        TopBar("Trash", nav) { if (!cards.isNullOrEmpty()) IconButton(Ico.Trash, { emptyAll = true }, description = "Empty trash") }
-        Text("Captures will be permanently deleted after $TRASH_DAYS days", color = t.text3, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp))
+        TopBar("Papelera", nav) { if (!cards.isNullOrEmpty()) IconButton(Ico.Trash, { emptyAll = true }, description = "Vaciar papelera") }
+        Text("Las capturas se eliminarán permanentemente después de $TRASH_DAYS días", color = t.text3, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp))
         val list = cards ?: return@Column
-        if (list.isEmpty()) EmptyState("EMPTY", "Nothing to see here", Modifier.padding(top = 60.dp))
+        if (list.isEmpty()) EmptyState("VACÍO", "No hay nada que ver aquí", Modifier.padding(top = 60.dp))
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(list, key = { it.id }) { c ->
                 val left = TRASH_DAYS - ((System.currentTimeMillis() - (c.deletedAt ?: 0)) / 86_400_000L).toInt()
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(t.card).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(c.displayTitle, color = t.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${left.coerceAtLeast(0)} DAYS", color = t.text3, fontSize = 11.sp)
+                        Text("${left.coerceAtLeast(0)} DÍAS", color = t.text3, fontSize = 11.sp)
                     }
-                    IconButton(Ico.Restore, { repo.restore(c.id) }, description = "Restore")
-                    IconButton(Ico.Trash, { repo.deleteForever(c.id) }, tint = Palette.Red, description = "Delete forever")
+                    IconButton(Ico.Restore, { repo.restore(c.id) }, description = "Restaurar")
+                    IconButton(Ico.Trash, { repo.deleteForever(c.id) }, tint = Palette.Red, description = "Eliminar para siempre")
                 }
             }
         }
     }
     if (emptyAll) AlertDialog(
         onDismissRequest = { emptyAll = false }, containerColor = t.card,
-        title = { Text("Are you sure you want to delete?") },
-        text = { Text("These captures will be deleted and cannot be restored.") },
-        confirmButton = { TextButton(onClick = { emptyAll = false; cards?.forEach { repo.deleteForever(it.id) } }) { Text("Delete", color = Palette.Red) } },
-        dismissButton = { TextButton(onClick = { emptyAll = false }) { Text("Cancel", color = t.text2) } }
+        title = { Text("¿Seguro que quieres eliminar?") },
+        text = { Text("Estas capturas se eliminarán y no se podrán restaurar.") },
+        confirmButton = { TextButton(onClick = { emptyAll = false; cards?.forEach { repo.deleteForever(it.id) } }) { Text("Eliminar", color = Palette.Red) } },
+        dismissButton = { TextButton(onClick = { emptyAll = false }) { Text("Cancelar", color = t.text2) } }
     )
 }
 
@@ -276,7 +276,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
         Spacer(Modifier.height(40.dp))
         // The dot heading is sized to the screen so no line is cut off at the right edge.
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val lines = listOf("WELCOME TO" to t.text, "OPEN" to Palette.Red, "ESSENTIAL" to Palette.Red)
+            val lines = listOf("BIENVENIDO A" to t.text, "OPEN" to Palette.Red, "ESSENTIAL" to Palette.Red)
             val cols = lines.maxOf { it.first.length * 6 - 1 }
             val step = minOf(maxWidth / cols, 5.3.dp)
             Column(verticalArrangement = Arrangement.spacedBy(step * 1.6f)) {
@@ -284,16 +284,16 @@ fun OnboardingScreen(onDone: () -> Unit) {
             }
         }
         Spacer(Modifier.height(18.dp))
-        Text("A universal space and smart organiser for your thoughts, ideas and memories.", color = t.text2, fontSize = 16.sp)
+        Text("Un espacio universal y organizador inteligente para tus pensamientos, ideas y recuerdos.", color = t.text2, fontSize = 16.sp)
         Spacer(Modifier.height(30.dp))
-        Tip("Get insights from your captures", "Save any screen or picture you find interesting and pull out the key information.")
-        Tip("Organise your thoughts", "Transcribe and summarise your recordings and key conversations.")
-        Tip("Remember more, effortlessly", "Find anything again by asking for it in your own words.")
-        Tip("No special key needed", "Double-press volume-down to capture your screen, hold it to record. Or use the tile, the notification, the floating button or the power button.")
+        Tip("Obtén información de tus capturas", "Guarda cualquier pantalla o imagen que te resulte interesante y extrae la información clave.")
+        Tip("Organiza tus pensamientos", "Transcribe y resume tus grabaciones y conversaciones clave.")
+        Tip("Recuerda más sin esfuerzo", "Encuentra cualquier cosa de nuevo pidiéndola con tus propias palabras.")
+        Tip("No necesitas una tecla especial", "Pulsa dos veces el botón de bajar volumen para capturar la pantalla; manténlo pulsado para grabar. O usa el mosaico, la notificación, el botón flotante o el botón de encendido.")
         Spacer(Modifier.height(24.dp))
-        Text("AI runs only on this phone. No account or AI key is needed, and your captures never leave the device.", color = t.text3, fontSize = 12.sp)
+        Text("La IA se ejecuta solo en este teléfono. No se necesita cuenta ni clave de IA, y tus capturas nunca salen del dispositivo.", color = t.text3, fontSize = 12.sp)
         Spacer(Modifier.height(24.dp))
-        Pill("Get started", onDone, Modifier.fillMaxWidth())
+        Pill("Empezar", onDone, Modifier.fillMaxWidth())
     }
 }
 

@@ -56,13 +56,13 @@ fun ForYouTab(nav: Nav) {
                 // "You have 5 events and 7 tasks today." (bold counts), as in the original.
                 val bold = SpanStyle(fontWeight = FontWeight.SemiBold)
                 val ev = eventsToday
-                if (dueToday == 0 && ev == 0) append("Nothing planned today.")
+                if (dueToday == 0 && ev == 0) append("Nada planeado para hoy.")
                 else {
-                    append("You have ")
-                    if (ev > 0) withStyle(bold) { append(if (ev == 1) "1 event" else "$ev events") }
-                    if (ev > 0 && dueToday > 0) append(" and ")
-                    if (dueToday > 0) withStyle(bold) { append(if (dueToday == 1) "1 task" else "$dueToday tasks") }
-                    append(" today.")
+                    append("Tienes ")
+                    if (ev > 0) withStyle(bold) { append(if (ev == 1) "1 evento" else "$ev eventos") }
+                    if (ev > 0 && dueToday > 0) append(" y ")
+                    if (dueToday > 0) withStyle(bold) { append(if (dueToday == 1) "1 tarea" else "$dueToday tareas") }
+                    append(" hoy.")
                 }
             },
             fontSize = 27.sp, lineHeight = 33.sp, color = t.text,
@@ -71,19 +71,19 @@ fun ForYouTab(nav: Nav) {
 
         suggested?.let { card ->
             val s = card.suggestion!!
-            Header("Suggested") { nav.homeTab = 1 }
+            Header("Sugerido") { nav.homeTab = 1 }
             Column(Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(t.card).padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         buildAnnotatedString {
                             if (s.kind == "add") {
-                                append("This looks like it belongs in ")
+                                append("Esto parece pertenecer a ")
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(s.name) }
-                                append(". Add it?")
+                                append(". ¿Añadirlo?")
                             } else {
-                                append("You've been capturing a lot of ")
+                                append("Has estado capturando muchos ")
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(s.name) }
-                                append(" lately. Create a new collection?")
+                                append(" últimamente. ¿Crear una nueva colección?")
                             }
                         },
                         color = t.text, fontSize = 16.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f).padding(4.dp)
@@ -95,14 +95,14 @@ fun ForYouTab(nav: Nav) {
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill("Dismiss", { repo.setSuggestion(card.id, null) }, Modifier.weight(1f), filled = false)
-                    Pill("Review", { nav.push(Screen.Detail(card.id)) }, Modifier.weight(1f))
+                    Pill("Descartar", { repo.setSuggestion(card.id, null) }, Modifier.weight(1f), filled = false)
+                    Pill("Revisar", { nav.push(Screen.Detail(card.id)) }, Modifier.weight(1f))
                 }
             }
         }
 
         if (events.isNotEmpty()) {
-            Header("Events") { nav.homeTab = 3 }
+            Header("Eventos") { nav.homeTab = 3 }
             val e = events.first()
             val img = e.cardId?.let { id -> all.firstOrNull { it.id == id } }?.takeIf { it.type == TYPE_IMAGE }?.file
             Row(Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(t.card)
@@ -120,15 +120,15 @@ fun ForYouTab(nav: Nav) {
             }
         }
 
-        Header("Tasks") { nav.homeTab = 3 }
+        Header("Tareas") { nav.homeTab = 3 }
         Column(Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(t.card).padding(vertical = 6.dp)) {
-            if (tasks.isEmpty()) Text("There are no tasks currently available", color = t.text3, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp))
+            if (tasks.isEmpty()) Text("No hay tareas disponibles actualmente", color = t.text3, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp))
             tasks.take(4).forEach { TaskLine(it) }
         }
 
         val list = cols.orEmpty()
         if (list.isNotEmpty()) {
-            Header("Collections") { nav.homeTab = 2 }
+            Header("Colecciones") { nav.homeTab = 2 }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 list.forEach { c ->
                     Row(Modifier.width(250.dp).height(150.dp).clip(RoundedCornerShape(20.dp)).background(t.card)
@@ -144,7 +144,7 @@ fun ForYouTab(nav: Nav) {
         }
 
         if (all.isNotEmpty()) {
-            Header("Captures") { nav.homeTab = 1 }
+            Header("Capturas") { nav.homeTab = 1 }
             // A short preview (2 columns on phones, more on tablets); the Library tab has them all.
             val n = gridColumns().coerceAtMost(4)
             Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -156,7 +156,7 @@ fun ForYouTab(nav: Nav) {
                 }
             }
         } else {
-            EmptyState("EMPTY", "Double-press volume-down to capture your screen, hold it to record a voice note, or use the bar below.", Modifier.padding(top = 40.dp))
+            EmptyState("VACÍO", "Pulsa dos veces el botón de bajar volumen para capturar la pantalla, manténlo pulsado para grabar una nota de voz o usa la barra de abajo.", Modifier.padding(top = 40.dp))
         }
     }
 }

@@ -318,15 +318,15 @@ fun StatusLine(card: Card) {
     when (card.status) {
         Status.PENDING, Status.PROCESSING -> Row(verticalAlignment = Alignment.CenterVertically) {
             Pulse(); Spacer(Modifier.width(6.dp))
-            Text(if (card.type == TYPE_VOICE) "Summarising..." else "Analysing....", fontSize = 12.sp, color = t.text3)
+            Text(if (card.type == TYPE_VOICE) "Resumiendo..." else "Analizando...", fontSize = 12.sp, color = t.text3)
         }
         Status.UPDATING -> Row(verticalAlignment = Alignment.CenterVertically) {
             Pulse(); Spacer(Modifier.width(6.dp))
-            Text("Updating…", fontSize = 12.sp, color = t.text3)
+            Text("Actualizando…", fontSize = 12.sp, color = t.text3)
         }
-        Status.FAILED -> Text("Unable to analyse · tap to see why", fontSize = 12.sp, color = Palette.Red)
-        Status.OFFLINE -> Text("Waiting for connection", fontSize = 12.sp, color = t.text3)
-        Status.NO_KEY, Status.OFF -> Text("Not analysed", fontSize = 12.sp, color = t.text3)
+        Status.FAILED -> Text("No se pudo analizar · toca para ver por qué", fontSize = 12.sp, color = Palette.Red)
+        Status.OFFLINE -> Text("Esperando conexión", fontSize = 12.sp, color = t.text3)
+        Status.NO_KEY, Status.OFF -> Text("Sin analizar", fontSize = 12.sp, color = t.text3)
         else -> {}
     }
 }
@@ -389,7 +389,7 @@ fun CaptureCard(card: Card, selected: Boolean, onClick: () -> Unit, onLongClick:
                 val link = com.craft.capturespace.data.Meta.link(card.meta)
                 val doc = com.craft.capturespace.data.Meta.doc(card.meta)
                 val source = doc?.let { d -> listOfNotNull(d.label, d.pages?.let { com.craft.capturespace.data.Meta.count(it, d.unit) }).joinToString(" · ") }
-                    ?: link?.let { l -> if (l.failed) "${l.site ?: l.host} · Preview not available" else l.site ?: l.host }
+                    ?: link?.let { l -> if (l.failed) "${l.site ?: l.host} · Vista previa no disponible" else l.site ?: l.host }
                 if (source != null) {
                     Spacer(Modifier.height(8.dp))
                     Text(source, fontSize = 12.sp, color = t.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -445,13 +445,13 @@ fun EmptyState(title: String, message: String, modifier: Modifier = Modifier) {
  * (Google Play's accessibility API policy).
  */
 const val A11Y_DISCLOSURE =
-    "Open Essential uses Android's Accessibility service to stand in for a capture key. With it on, the app:\n" +
-        "• watches only the volume-down key, to detect a double-press or a hold (other keys are ignored);\n" +
-        "• notes the name of the app on screen, so a capture can say where it came from;\n" +
-        "• takes a picture of the screen only when you trigger a capture;\n" +
-        "• shows the optional floating capture button.\n" +
-        "It doesn't read what you type, doesn't act on other apps, and keeps everything on this phone. " +
-        "A capture is sent to the AI service only when it's analysed, using your own AI key."
+    "Open Essential usa el servicio de Accesibilidad de Android para sustituir a una tecla de captura. Con él activado, la aplicación:\n" +
+        "• solo vigila la tecla de bajar volumen, para detectar una doble pulsación o una pulsación mantenida (las demás teclas se ignoran);\n" +
+        "• anota el nombre de la aplicación en pantalla, para que una captura pueda indicar de dónde procede;\n" +
+        "• hace una foto de la pantalla solo cuando activas una captura;\n" +
+        "• muestra el botón flotante de captura opcional.\n" +
+        "No lee lo que escribes, no actúa sobre otras aplicaciones y mantiene todo en este teléfono. " +
+        "Una captura se envía al servicio de IA solo cuando se analiza, usando tu propia clave de IA."
 
 @Composable
 fun A11yDisclosureDialog(onAccept: () -> Unit, onDismiss: () -> Unit) {
@@ -459,15 +459,15 @@ fun A11yDisclosureDialog(onAccept: () -> Unit, onDismiss: () -> Unit) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = t.card,
-        title = { Text("Use of the Accessibility service", color = t.text) },
+        title = { Text("Uso del servicio de Accesibilidad", color = t.text) },
         text = { Text(A11Y_DISCLOSURE, color = t.text2, fontSize = 14.sp) },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = onAccept) { Text("Agree and open settings", color = t.text) } },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Not now", color = t.text2) } },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onAccept) { Text("Aceptar y abrir ajustes", color = t.text) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Ahora no", color = t.text2) } },
     )
 }
 
 @Composable
-fun AiHint(text: String = "The information may contain some inaccuracies. Please double check details.") {
+fun AiHint(text: String = "La información puede contener algunas imprecisiones. Comprueba los detalles.") {
     val t = LocalTones.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.YellowTint).padding(12.dp),

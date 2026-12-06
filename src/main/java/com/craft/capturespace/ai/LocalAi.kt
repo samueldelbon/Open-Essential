@@ -166,7 +166,7 @@ object LocalAi {
 
     data class Transcript(val language: String, val text: String)
 
-    /** Speech to text; [language] is a whisper code ("en", "hi", "ml"...) or "auto". */
+    /** Speech to text; [language] is a whisper code ("es", "en", "hi"...) or "auto". */
     fun transcribeAudio(ctx: Context, path: String, language: String = "auto"): Transcript {
         val pcm = try { AudioDecode.to16kMono(path) } catch (e: AiException) { throw e } catch (e: Exception) {
             throw AiException("This recording couldn't be decoded (${e.javaClass.simpleName}).")

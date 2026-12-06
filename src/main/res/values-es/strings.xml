@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Open Essential</string>
+    <string name="tile_label">Capturar</string>
+    <string name="a11y_label">Botones de Open Essential</string>
+    <string name="a11y_description">Permite que el botón de bajar volumen abra Open Essential y guarde lo que hay en pantalla. Presiona dos veces rápido para capturar la pantalla, mantén presionado para grabar una nota de voz. Una sola pulsación sigue bajando el volumen. También muestra el botón flotante opcional de captura. No lee el contenido de otras aplicaciones; las capturas solo se toman cuando tú las activas.</string>
+    <string name="shortcut_note">Nueva nota</string>
+    <string name="shortcut_voice">Grabar voz</string>
+    <string name="shortcut_photo">Tomar foto</string>
+    <string name="shortcut_screen">Capturar pantalla</string>
+    <string name="shortcut_search">Buscar en el espacio</string>
+</resources>

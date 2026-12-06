@@ -31,11 +31,11 @@ object Notifications {
     fun createChannels(ctx: Context) {
         if (Build.VERSION.SDK_INT < 26) return
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH_READY, "Captures ready", NotificationManager.IMPORTANCE_DEFAULT))
-        nm.createNotificationChannel(NotificationChannel(CH_REMIND, "Tasks and events", NotificationManager.IMPORTANCE_HIGH))
-        nm.createNotificationChannel(NotificationChannel(CH_SHORTCUT, "Capture shortcut", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(CH_RECORD, "Recording", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(CH_DOWNLOAD, "Model download", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_READY, "Capturas listas", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(CH_REMIND, "Tareas y eventos", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_SHORTCUT, "Atajo de captura", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_RECORD, "Grabación", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_DOWNLOAD, "Descarga de modelos", NotificationManager.IMPORTANCE_LOW))
     }
 
     fun canPost(ctx: Context): Boolean =
@@ -63,7 +63,7 @@ object Notifications {
         if (!canPost(ctx) || App.visible) return
         val n = builder(ctx, CH_READY)
             .setContentTitle(card.displayTitle)
-            .setContentText(card.summary.ifBlank { "Your capture is ready" })
+            .setContentText(card.summary.ifBlank { "Tu captura está lista" })
             .setStyle(Notification.BigTextStyle().bigText(card.summary))
             .setContentIntent(openCardIntent(ctx, card.id))
             .setAutoCancel(true)
@@ -76,13 +76,13 @@ object Notifications {
         if (!canPost(ctx)) return
         val n = builder(ctx, CH_SHORTCUT)
             .setContentTitle("Open Essential")
-            .setContentText("Capture your screen, a voice note or a note")
+            .setContentText("Captura tu pantalla, una nota de voz o una nota")
             .setOngoing(true)
             .setShowWhen(false)
             .setContentIntent(captureIntent(ctx, "menu", 10))
-            .addAction(Notification.Action.Builder(null, "Screen", captureIntent(ctx, "screenshot", 11)).build())
-            .addAction(Notification.Action.Builder(null, "Voice", captureIntent(ctx, "voice", 12)).build())
-            .addAction(Notification.Action.Builder(null, "Note", captureIntent(ctx, "note", 13)).build())
+            .addAction(Notification.Action.Builder(null, "Pantalla", captureIntent(ctx, "screenshot", 11)).build())
+            .addAction(Notification.Action.Builder(null, "Voz", captureIntent(ctx, "voice", 12)).build())
+            .addAction(Notification.Action.Builder(null, "Nota", captureIntent(ctx, "note", 13)).build())
             .build()
         ctx.getSystemService(NotificationManager::class.java).notify(ID_SHORTCUT, n)
     }
@@ -101,7 +101,7 @@ object Notifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val b = builder(ctx, CH_REMIND)
-            .setContentTitle(if (item.kind == "event") "REMINDER · ${item.title}" else item.title)
+            .setContentTitle(if (item.kind == "event") "RECORDATORIO · ${item.title}" else item.title)
             .setContentText(listOf(whenText, item.location).filter { it.isNotBlank() }.joinToString(" · "))
             .setContentIntent(content)
             .setAutoCancel(true)
@@ -111,7 +111,7 @@ object Notifications {
                 Intent(ctx, ReminderReceiver::class.java).setAction(ReminderReceiver.ACTION_DONE).putExtra("item", item.id),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            b.addAction(Notification.Action.Builder(null, "Mark as Completed", done).build())
+            b.addAction(Notification.Action.Builder(null, "Marcar como completada", done).build())
         }
         ctx.getSystemService(NotificationManager::class.java).notify(5000 + item.id.toInt(), b.build())
     }

@@ -27,8 +27,8 @@ class Settings(ctx: Context) {
     var autoAnalyze: Boolean
         get() = bool("auto_analyze", true)
         set(v) = put("auto_analyze", v)
-    /** The app is English only: speech is recognised as English and notes are written in English. */
-    val language: String get() = "en"
+    /** The app works in Spanish: speech is recognised as Spanish and notes are written in Spanish. */
+    val language: String get() = "es"
 
     /**
      * Link previews: "ask" (not decided yet: asked on the first shared link), "on" or "off".

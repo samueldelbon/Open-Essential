@@ -164,8 +164,8 @@ object Pipeline {
                     transcript = spoken
                     val (rgb, w, h) = loadRgb(path, if (detail) ImagePolicy.DETAIL_SIDE else ImagePolicy.DEFAULT_SIDE)
                     val p = imagePrompt(card) + (spoken?.let {
-                        "\nWith the picture the person recorded this voice note (machine transcript, may contain mistakes): \"${it.text.take(3000)}\"\n" +
-                            "Use what they said to decide the title, the tasks and the reminders."
+                        "\nJunto con la imagen, la persona grabó esta nota de voz (transcripción automática, puede contener errores): \"${it.text.take(3000)}\"\n" +
+                            "Usa lo que dijo para decidir el título, las tareas y los recordatorios."
                     } ?: "");
                     { extra -> LocalAi.analyseImage(ctx, systemPrompt(), p + extra, rgb, w, h, NotesGrammar.MAX_TOKENS, grammar = NotesGrammar.build(false)) }
                 }
@@ -232,7 +232,7 @@ object Pipeline {
             var raw = ask("")
             var o = parseNotes(raw)
             if (o == null) {
-                raw = ask("\nYour previous reply was not valid JSON. Reply with only the JSON object, nothing else.")
+                raw = ask("\nTu respuesta anterior no era JSON válido. Responde solo con el objeto JSON, nada más.")
                 o = parseNotes(raw)
             }
             if (o == null) {
@@ -288,18 +288,18 @@ object Pipeline {
         val parts = Chunker.split(t.substring(headEnd), 3_000)
         val pick = if (parts.size <= DIGEST_PARTS) parts.indices.toList()
             else (0 until DIGEST_PARTS).map { (it * (parts.size - 1).toDouble() / (DIGEST_PARTS - 1)).toInt() }.distinct()
-        val sb = StringBuilder("The beginning of the document:\n").append(head).append("\n\nSummaries of later parts:\n")
+        val sb = StringBuilder("El comienzo del documento:\n").append(head).append("\n\nResúmenes de las partes posteriores:\n")
         val t0 = android.os.SystemClock.elapsedRealtime()
         var read = 0
         for (i in pick) {
             check()
             if (android.os.SystemClock.elapsedRealtime() - t0 > DIGEST_BUDGET_MS) break
             val s = LocalAi.summariseText(ctx, systemPrompt(),
-                "Summarise this part of a longer document in 2-4 factual sentences. Keep names, dates, numbers and decisions; add nothing.\n\"\"\"\n${parts[i]}\n\"\"\"", 180)
-            sb.append("Part ${i + 2} of ${parts.size + 1}: ").append(NotesCleaner.text(s).take(600)).append('\n')
+                "Resume esta parte de un documento más largo en 2-4 frases factuales. Conserva nombres, fechas, números y decisiones; no añadas nada. Escribe en español.\n\"\"\"\n${parts[i]}\n\"\"\"", 180)
+            sb.append("Parte ${i + 2} de ${parts.size + 1}: ").append(NotesCleaner.text(s).take(600)).append('\n')
             read++
         }
-        if (read < parts.size) sb.append("(This is a long document: the notes cover its beginning and ${read} of its ${parts.size} later parts.)\n")
+        if (read < parts.size) sb.append("(Este es un documento largo: las notas cubren su comienzo y ${read} de sus ${parts.size} partes posteriores.)\n")
         return sb.toString() to true
     }
 
@@ -308,8 +308,8 @@ object Pipeline {
     private const val DIGEST_PARTS = 5
     private const val DIGEST_BUDGET_MS = 5 * 60_000L
 
-    /** The app is English only: speech is recognised as English. */
-    private fun whisperLanguage(): String = "en"
+    /** The app works in Spanish: speech is recognised as Spanish. */
+    private fun whisperLanguage(): String = "es"
 
     /** The model's reply as a JSON object with at least a title or summary, or null. */
     internal fun parseNotes(text: String): JSONObject? {
@@ -335,7 +335,7 @@ object Pipeline {
         // when the model already has a row for the same day (in any format).
         run {
             val now = LocalDateTime.now()
-            val fmt = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH)
+            val fmt = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.forLanguageTag("es"))
             val dayOf = { v: String -> WhenFinder.find(v, now, 1).firstOrNull()?.date }
             val isoDay = Regex("""^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$""")
             details.removeAll { d -> isoDay.matches(d.value.trim()) && details.any { o2 -> o2 !== d && !isoDay.matches(o2.value.trim()) && dayOf(o2.value) == dayOf(d.value) } }
@@ -345,22 +345,22 @@ object Pipeline {
                 if (details.none { dayOf(it.value) == day }) details += Detail("Date", day.format(fmt))
             }
         }
-        // No "Language" row: the app works in English only, so it would say the same thing every time.
+        // No "Language"/"Idioma" row: the app works in Spanish only, so it would say the same thing every time.
         if (o.has("format_note")) details += Detail("Note", "Format not recognised: the model's reply is kept as plain text.")
         // One line per fact: the model sometimes repeats the language, or a shorter form of a value
         // under the same label ("Time: 1pm" next to "Time: next Tuesday at 1pm").
         run {
             // The model sometimes copies the prompt's "Current date and time" line as a detail
             // (seen on the phone: "date: Friday 2026-11-20 19:34 GMT+05:30"). That isn't content.
-            val promptClock = Regex("""(?i)(monday|tuesday|wednesday|thursday|friday|saturday|sunday) \d{4}-\d{2}-\d{2} \d{2}:\d{2}""")
+            val promptClock = Regex("""(?i)(monday|tuesday|wednesday|thursday|friday|saturday|sunday|lunes|martes|miércoles|jueves|viernes|sábado|domingo) \d{4}-\d{2}-\d{2} \d{2}:\d{2}""")
             // Also today's date alone in the prompt's own form ("Friday 2026-11-20", seen on the phone).
             val today = java.time.LocalDate.now().toString()
-            val promptDay = Regex("""(?i)^((monday|tuesday|wednesday|thursday|friday|saturday|sunday),?\s+)?${Regex.escape(today)}(\s+\d{2}:\d{2})?(\s+\S+)?$""")
-            val todayText = Regex("""(?i)^(today is\s+)?""" + Regex.escape(today()) + """\.?$""")
+            val promptDay = Regex("""(?i)^((monday|tuesday|wednesday|thursday|friday|saturday|sunday|lunes|martes|miércoles|jueves|viernes|sábado|domingo),?\s+)?${Regex.escape(today)}(\s+\d{2}:\d{2})?(\s+\S+)?$""")
+            val todayText = Regex("""(?i)^((today is|hoy es)\s+)?""" + Regex.escape(today()) + """\.?$""")
             details.removeAll { promptClock.containsMatchIn(it.value) || promptDay.matches(it.value.trim()) || todayText.matches(it.value.trim()) }
             details.replaceAll { d -> d.copy(label = d.label.replaceFirstChar { it.titlecase(Locale.ROOT) }) }
-            val lang = details.lastOrNull { it.label.equals("Language", true) }
-            details.removeAll { it.label.equals("Language", true) && it !== lang }
+            val lang = details.lastOrNull { it.label.equals("Language", true) || it.label.equals("Idioma", true) }
+            details.removeAll { (it.label.equals("Language", true) || it.label.equals("Idioma", true)) && it !== lang }
             val keep = details.filter { d ->
                 details.none { o2 -> o2 !== d && o2.label.equals(d.label, true) && o2.value.length > d.value.length && o2.value.contains(d.value, true) }
             }.distinctBy { it.label.lowercase(Locale.ROOT) + "\u0000" + it.value.lowercase(Locale.ROOT) }
@@ -391,7 +391,7 @@ object Pipeline {
             known += Detail("Link", l.host)
             if (l.ok) { l.site?.let { known += Detail("Site", it) }; l.author?.let { known += Detail("Author", it) } }
         }
-        details.removeAll { d -> known.any { it.label.equals(d.label, true) } || d.label.equals("Language", true) }
+        details.removeAll { d -> known.any { it.label.equals(d.label, true) } || d.label.equals("Language", true) || d.label.equals("Idioma", true) }
         details.addAll(0, known)
         // Short and to the point: long values are cut at a word, and at most 10 rows are kept.
         details.replaceAll { d -> if (d.value.length <= 90) d else d.copy(value = d.value.take(90).substringBeforeLast(' ').trimEnd(',', ';') + "…") }
@@ -562,22 +562,22 @@ object Pipeline {
     private fun ask(question: String, cards: List<Card>): String {
         val ctxText = buildString {
             cards.forEachIndexed { i, c ->
-                append("[${i + 1}] ${c.displayTitle} (saved ${fmtDate(c.created)}, ${c.type})\n")
-                if (c.summary.isNotBlank()) append("Summary: ${c.summary}\n")
+                append("[${i + 1}] ${c.displayTitle} (guardada el ${fmtDate(c.created)}, ${c.type})\n")
+                if (c.summary.isNotBlank()) append("Resumen: ${c.summary}\n")
                 c.details.forEach { append("${it.label}: ${it.value}\n") }
-                if (c.note.isNotBlank()) append("Note: ${c.note.take(1500)}\n")
-                if (c.transcript.isNotBlank()) append("Transcript: ${c.transcript.take(2500)}\n")
+                if (c.note.isNotBlank()) append("Nota: ${c.note.take(1500)}\n")
+                if (c.transcript.isNotBlank()) append("Transcripción: ${c.transcript.take(2500)}\n")
                 append('\n')
             }
         }
-        val prompt = """Answer the question using only the person's saved captures below.
-Be short and direct (one to three sentences). Mention which captures you used as [n].
-If the captures don't contain the answer, say you couldn't find it in their space.
-Today is ${now()}.
+        val prompt = """Responde a la pregunta usando solo las capturas guardadas de la persona que aparecen abajo.
+Sé breve y directo (una a tres frases). Menciona qué capturas usaste como [n].
+Si las capturas no contienen la respuesta, di que no la encontraste en su espacio.
+Hoy es ${now()}.
 
-Question: $question
+Pregunta: $question
 
-Captures:
+Capturas:
 ${ctxText.take(9000)}"""
         return LocalAi.summariseText(App.instance, systemPrompt(), prompt, 200, Sampling.TEXT_CARD).trim()
     }
@@ -593,24 +593,26 @@ ${ctxText.take(9000)}"""
 
     // ---------- prompts ----------
 
-    private fun languageLine(): String = "Write in English."
+    private fun languageLine(): String =
+        "Escribe todas las respuestas, resúmenes, títulos y clasificaciones en español."
 
     // Measured on the phone: when this listed "screenshots, photos, voice recordings and notes", the
     // model echoed them back as tasks ("Save screenshot", "Save photo", "Save voice recording").
     private fun systemPrompt() =
-        "You write short, factual notes about one thing a person saved. " +
-            "Only state what the content itself shows or says. Never invent dates, names, numbers or tasks. " +
-            "An empty field is better than a guess."
+        "Escribes notas breves y factuales sobre una cosa que una persona guardó. " +
+            "Indica solo lo que el contenido muestra o dice. No inventes fechas, nombres, números ni tareas. " +
+            "Es mejor dejar un campo vacío que adivinar. " +
+            "Escribe toda respuesta, resumen, título, etiqueta y clasificación en español."
 
     /**
      * Plain "Friday, 20 November 2026". Measured on the phone: with a full clock line
      * ("Friday 2026-11-20 19:34 GMT+05:30") the 0.8B model copied it into the details as content.
      */
     private fun today(): String =
-        java.time.LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH))
+        java.time.LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.forLanguageTag("es")))
 
     private fun now(): String =
-        ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE yyyy-MM-dd HH:mm z", Locale.ENGLISH))
+        ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE yyyy-MM-dd HH:mm z", Locale.forLanguageTag("es")))
 
     /**
      * Dates written in [text], worked out by code from when the capture was made. Measured on the
@@ -620,50 +622,50 @@ ${ctxText.take(9000)}"""
         if (text.isBlank()) return ""
         val now = java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(card.created), ZoneId.systemDefault())
         val h = WhenFinder.hints(text, now)
-        return if (h.isEmpty()) "" else "\nDates written in the content, already worked out (use exactly these dates): $h."
+        return if (h.isEmpty()) "" else "\nFechas escritas en el contenido, ya calculadas (usa exactamente estas fechas): $h."
     }
 
     private fun common(card: Card, includeNote: Boolean = true, source: String = card.note) = """
-(For resolving words like "tomorrow" or "next Friday" only, not part of the content: today is ${today()}.)${dateHints(card, source)}
+(Para resolver palabras como "mañana" o "el próximo viernes", no forman parte del contenido: hoy es ${today()}.)${dateHints(card, source)}
 ${languageLine()}
-Reply with only one compact JSON object on a single line (no indentation), with these keys in this order. Leave a field empty ("" or []) when the content doesn't say it; never guess. Copy names, places and words exactly as written.
-- "title": a short title (max 8 words).
-- "summary": 1-3 sentences on what this is.
-- "highlights": up to 5 key points from the content, one short sentence each.
-- "tags": up to 4 one-word categories that fit this content.
-- "details": the key facts as {"label": ..., "value": ...}: a one-word label and a short value of a few words (date, time, place, price, people, objects, phone number, link, code). At most 8 rows, one fact each; no row when the content doesn't give the value.
-- "action_items": only things the content itself asks someone to do (a deadline, a reminder, a request, a booking). If it asks for nothing, [].
-- "tasks": the same actions as {"title": ..., "due": "yyyy-MM-ddTHH:mm" or "yyyy-MM-dd" or ""}; the due date only if the content gives one.
-- "events": scheduled happenings as {"title", "start", "end", "all_day", "location"}; only when the content gives the date.
-- "places": places named in the content.
-- "language": the language of the content.
-""".trim() + (if (includeNote && card.note.isNotBlank()) "\nThe person added this note: \"${card.note.take(1500)}\"" else "") +
-        (card.sourceApp?.let { "\nIt was saved from the app \"$it\"." } ?: "") +
+Responde con un único objeto JSON compacto en una sola línea (sin indentación), con estas claves en este orden. Deja un campo vacío ("" o []) cuando el contenido no lo diga; nunca adivines. Copia nombres, lugares y palabras exactamente como están escritos. Escribe todos los valores en español, pero mantén los nombres de las claves en inglés.
+- "title": un título breve (máximo 8 palabras).
+- "summary": 1-3 frases sobre qué es esto.
+- "highlights": hasta 5 puntos clave del contenido, una frase breve cada uno.
+- "tags": hasta 4 categorías de una palabra que encajen con este contenido.
+- "details": los datos clave como {"label": ..., "value": ...}: una etiqueta de una palabra y un valor breve de unas pocas palabras (fecha, hora, lugar, precio, personas, objetos, teléfono, enlace, código). Como máximo 8 filas, un dato por fila; ninguna fila cuando el contenido no dé el valor.
+- "action_items": solo cosas que el propio contenido pida hacer a alguien (una fecha límite, un recordatorio, una petición, una reserva). Si no pide nada, [].
+- "tasks": las mismas acciones como {"title": ..., "due": "yyyy-MM-ddTHH:mm" o "yyyy-MM-dd" o ""}; la fecha límite solo si el contenido la da.
+- "events": acontecimientos programados como {"title", "start", "end", "all_day", "location"}; solo cuando el contenido dé la fecha.
+- "places": lugares nombrados en el contenido.
+- "language": el idioma del contenido.
+""".trim() + (if (includeNote && card.note.isNotBlank()) "\nLa persona añadió esta nota: \"${card.note.take(1500)}\"" else "") +
+        (card.sourceApp?.let { "\nSe guardó desde la aplicación \"$it\"." } ?: "") +
         // A typed title is the person's label for it, a hint for the topic and the tags: it is not
         // evidence (titled "youtuber reactions", a screenshot still only shows what it shows).
         // A title the person typed is their correction: they know what they saved. The notes follow
         // it (what it is, who, where), but nothing is added that neither the title nor the content gives.
-        (if (card.userTitle && card.title.isNotBlank()) "\nThe person corrected the title of this capture to \"${card.title.take(120)}\". They know what it is: " +
-            "treat that title as correct and make the summary, tags and details match it (use its names for the subject, people and place). " +
-            "State what the title says plainly (not \"possibly\"), and describe only what is really in the content: don't add people or things that aren't there. " +
-            "Don't add facts that neither the title nor the content gives, and keep the title exactly as written." else "")
+        (if (card.userTitle && card.title.isNotBlank()) "\nLa persona corrigió el título de esta captura a \"${card.title.take(120)}\". Sabe lo que es: " +
+            "trata ese título como correcto y haz que el resumen, las etiquetas y los detalles coincidan con él (usa sus nombres para el tema, las personas y el lugar). " +
+            "Di lo que dice el título con claridad (no \"posiblemente\"), y describe solo lo que realmente hay en el contenido: no añadas personas ni cosas que no estén. " +
+            "No añadas datos que no den ni el título ni el contenido, y mantén el título exactamente como está escrito." else "")
 
     private fun imagePrompt(card: Card) =
-        "This is a screenshot or photo the person saved. Read the visible text carefully and describe only what it shows.\n" +
-            "If it is a screenshot of an app screen, a pop-up or a message from the phone (offline, error, permission, sign-in, download), " +
-            "describe it as a screenshot of that screen; don't present it as facts about the person.\n" +
-            "For a photo, say what is in it: add details rows \"Objects\" (the main things you can see, comma-separated), " +
-            "\"People\" (who is in it: a name only when it is written in the picture or given by the person, otherwise describe them, e.g. \"two children\"), " +
-            "and \"Place\" (only when a sign, text or a well-known landmark shows where it is). Never guess who a person is from their face.\n" +
+        "Esta es una captura de pantalla o foto que la persona guardó. Lee con atención el texto visible y describe solo lo que muestra.\n" +
+            "Si es una captura de pantalla de una aplicación, un aviso emergente o un mensaje del teléfono (sin conexión, error, permiso, inicio de sesión, descarga), " +
+            "descríbela como una captura de esa pantalla; no la presentes como hechos sobre la persona.\n" +
+            "Para una foto, di qué hay en ella: añade filas de detalles \"Objetos\" (los objetos principales que se ven, separados por comas), " +
+            "\"Personas\" (quién aparece: un nombre solo cuando esté escrito en la imagen o lo dé la persona; si no, descríbelos, p. ej. \"dos niños\"), " +
+            "y \"Lugar\" (solo cuando un cartel, texto o un lugar conocido indique dónde es). Nunca adivines quién es una persona por su cara.\n" +
             common(card)
 
     private fun notePrompt(card: Card, body: String, digest: Boolean): String {
         val doc = Meta.doc(card.meta)
         val what = doc?.let { d ->
-            "This is the text of a ${d.label}" + (d.pages?.let { " (" + Meta.count(it, d.unit) + ")" } ?: "") + (d.name?.let { " named \"${it.take(120)}\"" } ?: "") + " that the person saved. " +
-                (d.title?.let { "Its stored title is \"${it.take(120)}\". " } ?: "For the title, use the document's own title (usually in its first lines); don't use the file name if the text has a real title. ") + "\n"
-        } ?: "This is text the person saved:\n"
-        return what + (if (digest) "It is long, so you get its beginning and summaries of later parts.\n" else "") +
+            "Este es el texto de un/a ${d.label}" + (d.pages?.let { " (" + Meta.count(it, d.unit) + ")" } ?: "") + (d.name?.let { " llamado \"${it.take(120)}\"" } ?: "") + " que la persona guardó. " +
+                (d.title?.let { "Su título guardado es \"${it.take(120)}\". " } ?: "Para el título, usa el título propio del documento (normalmente en sus primeras líneas); no uses el nombre del archivo si el texto tiene un título real. ") + "\n"
+        } ?: "Este es un texto que la persona guardó:\n"
+        return what + (if (digest) "Es largo, así que recibes su comienzo y resúmenes de las partes posteriores.\n" else "") +
             "\"\"\"\n$body\n\"\"\"\n" + common(card, includeNote = false, source = body)
     }
 
@@ -686,21 +688,21 @@ Reply with only one compact JSON object on a single line (no indentation), with 
 
     /** A shared link: what the public page says about itself, or only the shared text when it couldn't be read. */
     private fun linkPrompt(card: Card, l: Meta.Link, withPicture: Boolean): String {
-        val facts = listOfNotNull(l.site?.let { "Site: $it" }, l.kind?.let { "Type: $it" }, l.title?.let { "Title: $it" },
-            l.author?.let { "Author: $it" }, l.description?.let { "Description: ${it.take(900)}" }).joinToString("\n")
+        val facts = listOfNotNull(l.site?.let { "Sitio: $it" }, l.kind?.let { "Tipo: $it" }, l.title?.let { "Título: $it" },
+            l.author?.let { "Autor: $it" }, l.description?.let { "Descripción: ${it.take(900)}" }).joinToString("\n")
         val page = if (l.ok && facts.isNotEmpty())
-            "Public page details, from the page's own preview tags (they may be incomplete):\n$facts\n" +
-                (if (withPicture && l.kind == "AI chat") "The picture is ${l.site ?: "the assistant"}'s own preview of this shared chat: it shows the chat's first messages. " +
-                    "Read the words written in the picture. The title is the first line of that text, copied as written (without emoji). " +
-                    "The summary says what the conversation is about, using the words in the picture. Never describe the screen itself (\"a chat interface\", \"the first message\").\n"
-                else if (withPicture) "The picture is the page's preview image (for a post, reel or video, usually its cover).\n" else "")
-        else "The page itself was not read (" + (l.message?.removePrefix("Preview not available: ")?.trimEnd('.') ?: "link previews are off") + "). " +
-            "You only have the shared text: don't guess what the page, post or video contains.\n"
-        return "The person shared a link (${l.host}).\n" + page +
-            "Shared text:\n\"\"\"\n${card.note.take(3000)}\n\"\"\"\n" +
-            "Say what this link is (for example a post, reel, video, thread, article or product page) and what it is about, using only these details. " +
-            "The summary describes the page itself (for example \"A YouTube video of …\", \"A Wikipedia article about …\"), never the sharing: don't write \"User shared\", \"The person shared\" or \"a link to\". " +
-            "Don't add rows for the user, account or platform unless the details above name them.\n" +
+            "Detalles públicos de la página, de sus propias etiquetas de vista previa (pueden estar incompletos):\n$facts\n" +
+                (if (withPicture && l.kind == "AI chat") "La imagen es la vista previa propia de ${l.site ?: "el asistente"} de este chat compartido: muestra los primeros mensajes del chat. " +
+                    "Lee las palabras escritas en la imagen. El título es la primera línea de ese texto, copiada tal cual (sin emoji). " +
+                    "El resumen dice de qué trata la conversación, usando las palabras de la imagen. Nunca describas la pantalla en sí (\"una interfaz de chat\", \"el primer mensaje\").\n"
+                else if (withPicture) "La imagen es la vista previa de la página (para una publicación, reel o vídeo, normalmente su portada).\n" else "")
+        else "La página no se pudo leer (" + (l.message?.removePrefix("Preview not available: ")?.trimEnd('.') ?: "las vistas previas de enlaces están desactivadas") + "). " +
+            "Solo tienes el texto compartido: no adivines qué contiene la página, publicación o vídeo.\n"
+        return "La persona compartió un enlace (${l.host}).\n" + page +
+            "Texto compartido:\n\"\"\"\n${card.note.take(3000)}\n\"\"\"\n" +
+            "Di qué es este enlace (por ejemplo una publicación, reel, vídeo, hilo, artículo o página de producto) y de qué trata, usando solo estos detalles. " +
+            "El resumen describe la página en sí (por ejemplo \"Un vídeo de YouTube sobre …\", \"Un artículo de Wikipedia sobre …\"), nunca el acto de compartir: no escribas \"El usuario compartió\", \"La persona compartió\" ni \"un enlace a\". " +
+            "No añadas filas para el usuario, la cuenta o la plataforma a menos que los detalles anteriores los nombren.\n" +
             common(card, includeNote = false, source = card.note + "\n" + facts)
     }
 
@@ -708,14 +710,14 @@ Reply with only one compact JSON object on a single line (no indentation), with 
         val fmt = { ms: Long -> "%d:%02d".format(ms / 60000, (ms / 1000) % 60) }
         val windows = keyMomentWindows(card.marks, card.durationMs)
         val marks = if (windows.isEmpty()) "" else
-            "\nThe person marked important moments while recording. Each key moment covers the audio from the mark " +
-                "to ${Limits.KEY_MOMENT_WINDOW_MS / 1000} seconds after it (overlapping ones merged): " +
+            "\nLa persona marcó momentos importantes mientras grababa. Cada momento clave cubre el audio desde la marca " +
+                "hasta ${Limits.KEY_MOMENT_WINDOW_MS / 1000} segundos después (los superpuestos se fusionan): " +
                 windows.joinToString(", ") { (a, b) -> "${fmt(a)}-${fmt(b)}" } +
-                ". Write one key_moments entry per range, summarising what was said in it."
-        return """This is the machine transcript of a voice recording (a memo, a meeting or a conversation). It may contain recognition mistakes.
-""" + "\"\"\"\n${transcript.take(9000)}\n\"\"\"\n" + """Also include:
-- "topics": the main topics, a few words each.
-- "key_moments": the moments worth remembering, one sentence each.$marks
+                ". Escribe una entrada de key_moments por cada rango, resumiendo lo que se dijo en él."
+        return """Esta es la transcripción automática de una grabación de voz (una nota, una reunión o una conversación). Puede contener errores de reconocimiento.
+""" + "\"\"\"\n${transcript.take(9000)}\n\"\"\"\n" + """Incluye también:
+- "topics": los temas principales, unas pocas palabras cada uno.
+- "key_moments": los momentos que merece la pena recordar, una frase cada uno.$marks
 """ + common(card, source = card.note + "\n" + transcript)
     }
 

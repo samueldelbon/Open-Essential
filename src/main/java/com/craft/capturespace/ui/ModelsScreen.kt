@@ -43,21 +43,21 @@ fun ModelsScreen(nav: Nav) {
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) { importMsg = "Copying and checking the file…"; Models.import(ctx, uri) { importMsg = it; tick++ } }
+        if (uri != null) { importMsg = "Copiando y comprobando el archivo…"; Models.import(ctx, uri) { importMsg = it; tick++ } }
     }
     val used = remember(tick, Models.state.toMap()) { Models.diskUsed(ctx) }
     val retired = remember(tick) { Models.retiredPresent(ctx) }
 
     Column(Modifier.fillMaxSize().background(t.bg)) {
-        TopBar("On-device AI", nav)
+        TopBar("IA en el dispositivo", nav)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Text(
-                "On-device models run entirely on this phone. Your captures never leave the device.",
+                "Los modelos en el dispositivo se ejecutan por completo en este teléfono. Tus capturas nunca salen del dispositivo.",
                 color = t.text, fontSize = 15.sp, modifier = Modifier.padding(vertical = 8.dp)
             )
             Text(
-                "Total download: ${bytes(Models.TOTAL_BYTES)} (${NumberFormat.getInstance().format(Models.TOTAL_BYTES)} bytes). " +
-                    "Each file is checked for its exact size and SHA-256 fingerprint before it is used.",
+                "Descarga total: ${bytes(Models.TOTAL_BYTES)} (${NumberFormat.getInstance().format(Models.TOTAL_BYTES)} bytes). " +
+                    "Cada archivo se comprueba por su tamaño exacto y su huella SHA-256 antes de usarse.",
                 color = t.text2, fontSize = 13.sp
             )
             Spacer(Modifier.height(12.dp))
@@ -66,79 +66,79 @@ fun ModelsScreen(nav: Nav) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Download over Wi-Fi only", color = t.text)
-                    Text("Turn off to use mobile data.", color = t.text3, fontSize = 12.sp)
+                    Text("Descargar solo por Wi-Fi", color = t.text)
+                    Text("Desactívalo para usar datos móviles.", color = t.text3, fontSize = 12.sp)
                 }
                 Switch(wifiOnly, { wifiOnly = it; s.modelsWifiOnly = it }, colors = SwitchDefaults.colors(checkedTrackColor = Palette.Red, checkedThumbColor = Color.White))
             }
             Spacer(Modifier.height(12.dp))
             Models.ALL.forEach { ModelRow(it); Spacer(Modifier.height(10.dp)) }
-            Pill("Download all", { Models.ALL.forEach { Models.download(ctx, it) } }, Modifier.fillMaxWidth(),
+            Pill("Descargar todo", { Models.ALL.forEach { Models.download(ctx, it) } }, Modifier.fillMaxWidth(),
                 enabled = Models.ALL.any { Models.state[it.name] !is ModelState.Ready && Models.state[it.name] !is ModelState.Downloading })
             Spacer(Modifier.height(8.dp))
-            Pill("Import from storage", { picker.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth(), filled = false)
+            Pill("Importar desde el almacenamiento", { picker.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth(), filled = false)
             importMsg?.let { Text(it, color = t.text2, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
             Spacer(Modifier.height(12.dp))
             Text(
-                "Model files on this phone now: ${bytes(used)} (${NumberFormat.getInstance().format(used)} bytes)." +
-                    if (retired.isNotEmpty()) " This includes ${retired.size} file(s) from the earlier model set, so it can exceed 1 GB during the switch; they are removed only after the new set works." else "",
+                "Archivos de modelo en este teléfono ahora: ${bytes(used)} (${NumberFormat.getInstance().format(used)} bytes)." +
+                    if (retired.isNotEmpty()) " Esto incluye ${retired.size} archivo(s) del conjunto de modelos anterior, por lo que puede superar 1 GB durante el cambio; solo se eliminan después de que funcione el nuevo conjunto." else "",
                 color = t.text2, fontSize = 13.sp
             )
             Spacer(Modifier.height(10.dp))
-            Text("Engine: ${LocalAi.statusLine}", color = t.text2, fontSize = 13.sp)
+            Text("Motor: ${LocalAi.statusLine}", color = t.text2, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
-            Pill(if (testing) "Checking… (this can take a minute)" else "Check the engine", {
+            Pill(if (testing) "Comprobando… (puede tardar un minuto)" else "Comprobar el motor", {
                 testing = true; testMsg = null
                 App.instance.scope.launch {
-                    val r = try { LocalAi.selfTest(ctx) } catch (e: com.craft.capturespace.ai.AiException) { "Did not pass: ${e.userMessage}" } catch (e: Throwable) { "Did not pass: ${e.message ?: e.javaClass.simpleName}" }
+                    val r = try { LocalAi.selfTest(ctx) } catch (e: com.craft.capturespace.ai.AiException) { "No superado: ${e.userMessage}" } catch (e: Throwable) { "No superado: ${e.message ?: e.javaClass.simpleName}" }
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { testMsg = r; testing = false; tick++ }
                 }
             }, Modifier.fillMaxWidth(), filled = false, enabled = LocalAi.ready && !testing)
             testMsg?.let { Text(it, color = t.text2, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
             Text(
-                "The check runs a short text question and reads a picture with printed words, on this phone, and shows the model's own answers and timings.",
+                "La comprobación hace una breve pregunta de texto y lee una imagen con palabras impresas, en este teléfono, y muestra las respuestas y los tiempos del propio modelo.",
                 color = t.text3, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)
             )
             if (retired.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                Pill("Remove old model files (${bytes(retired.sumOf { it.length() })})", {
+                Pill("Eliminar archivos de modelo antiguos (${bytes(retired.sumOf { it.length() })})", {
                     val gone = Models.deleteRetired(ctx)
-                    importMsg = if (gone.isEmpty()) "Nothing was removed." else "Removed: " + gone.joinToString()
+                    importMsg = if (gone.isEmpty()) "No se eliminó nada." else "Eliminados: " + gone.joinToString()
                     tick++
                 }, Modifier.fillMaxWidth(), filled = false, danger = true, enabled = LocalAi.proven)
                 Text(
-                    if (LocalAi.proven) "The new models passed the check on this phone, so the old set (LFM2-VL-450M and Whisper tiny) can go."
-                    else "The old set (LFM2-VL-450M and Whisper tiny) stays until the new models pass the check on this phone.",
+                    if (LocalAi.proven) "Los nuevos modelos superaron la comprobación en este teléfono, así que el conjunto antiguo (LFM2-VL-450M y Whisper tiny) puede eliminarse."
+                    else "El conjunto antiguo (LFM2-VL-450M y Whisper tiny) se mantiene hasta que los nuevos modelos superen la comprobación en este teléfono.",
                     color = t.text3, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)
                 )
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                "Supported shared files: " + com.craft.capturespace.capture.Documents.SUPPORTED.joinToString() + ". Office documents aren't supported. " +
-                    "Pictures are read by the model itself (there is no separate text recogniser). Speech is transcribed; music and other sounds aren't understood.",
+                "Archivos compartidos compatibles: " + com.craft.capturespace.capture.Documents.SUPPORTED.joinToString() + ". Los documentos de Office no son compatibles. " +
+                    "El propio modelo lee las imágenes (no hay un reconocedor de texto independiente). El habla se transcribe; la música y otros sonidos no se entienden.",
                 color = t.text3, fontSize = 12.sp
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                "Small on-device model (Qwen3.5-0.8B). Results can be wrong. Speed depends on your phone.",
+                "Modelo pequeño en el dispositivo (Qwen3.5-0.8B). Los resultados pueden ser incorrectos. La velocidad depende de tu teléfono.",
                 color = t.text3, fontSize = 12.sp
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                "Licences: Qwen3.5-0.8B by the Qwen team, Apache License 2.0 (GGUF files by Unsloth). Whisper small model by OpenAI, MIT licence, in whisper.cpp's format. " +
-                    "Engines: llama.cpp and whisper.cpp, MIT licence. Not Nothing's or Google's AI, and not endorsed by any of them.",
+                "Licencias: Qwen3.5-0.8B del equipo Qwen, Licencia Apache 2.0 (archivos GGUF de Unsloth). Modelo Whisper small de OpenAI, licencia MIT, en formato de whisper.cpp. " +
+                    "Motores: llama.cpp y whisper.cpp, licencia MIT. No es la IA de Nothing ni de Google, y no está respaldado por ninguna de ellas.",
                 color = t.text3, fontSize = 12.sp
             )
             Spacer(Modifier.height(8.dp))
-            Pill(if (showNotices) "Hide licence texts" else "Show licence texts", { showNotices = !showNotices }, Modifier.fillMaxWidth(), filled = false)
+            Pill(if (showNotices) "Ocultar textos de licencias" else "Mostrar textos de licencias", { showNotices = !showNotices }, Modifier.fillMaxWidth(), filled = false)
             if (showNotices) {
-                val notices = remember { try { ctx.assets.open("NOTICES.txt").bufferedReader().readText() } catch (_: Exception) { "NOTICES.txt is missing from this build." } }
+                val notices = remember { try { ctx.assets.open("NOTICES.txt").bufferedReader().readText() } catch (_: Exception) { "Falta NOTICES.txt en esta compilación." } }
                 Text(notices, color = t.text3, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "If the AI writes something offensive or harmful, use Share on that capture to send it to the developer, or delete it. " +
-                    "Nothing is reported automatically.",
+                "Si la IA escribe algo ofensivo o dañino, usa Compartir en esa captura para enviarlo al desarrollador, o bórrala. " +
+                    "Nada se notifica automáticamente.",
                 color = t.text3, fontSize = 12.sp
             )
             Spacer(Modifier.height(24.dp))
@@ -160,25 +160,25 @@ private fun ModelRow(m: ModelFile) {
                 LinearProgressIndicator(progress = { st.done.toFloat() / st.total }, modifier = Modifier.fillMaxWidth(), color = t.text, trackColor = t.divider)
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${bytes(st.done)} of ${bytes(st.total)}", color = t.text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                    Pill("Cancel", { Models.cancel(m) }, filled = false)
+                    Text("${bytes(st.done)} de ${bytes(st.total)}", color = t.text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Pill("Cancelar", { Models.cancel(m) }, filled = false)
                 }
             }
-            ModelState.Verifying -> Text("Checking the file…", color = t.text2, fontSize = 12.sp)
+            ModelState.Verifying -> Text("Comprobando el archivo…", color = t.text2, fontSize = 12.sp)
             ModelState.Ready -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Downloaded and verified", color = t.text, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                Pill("Delete", { Models.delete(ctx, m) }, filled = false, danger = true)
+                Text("Descargado y verificado", color = t.text, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Pill("Eliminar", { Models.delete(ctx, m) }, filled = false, danger = true)
             }
             ModelState.Missing -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Not downloaded", color = t.text3, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                Pill("Download", { Models.download(ctx, m) })
+                Text("Sin descargar", color = t.text3, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Pill("Descargar", { Models.download(ctx, m) })
             }
             is ModelState.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(st.message, color = Palette.Red, fontSize = 12.sp, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
-                Pill("Retry", { Models.download(ctx, m) })
+                Pill("Reintentar", { Models.download(ctx, m) })
                 Spacer(Modifier.width(6.dp))
-                Pill("Delete", { Models.delete(ctx, m) }, filled = false, danger = true)
+                Pill("Eliminar", { Models.delete(ctx, m) }, filled = false, danger = true)
             }
         }
     }

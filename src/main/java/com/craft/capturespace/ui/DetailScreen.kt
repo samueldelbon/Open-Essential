@@ -56,22 +56,22 @@ fun DetailScreen(nav: Nav, id: Long) {
     Column(Modifier.fillMaxSize().background(t.bg).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             // As in the original: back, the capture's title in the middle, and a ⋯ menu.
-            IconButton(Ico.Back, { nav.pop() }, description = "Back")
+            IconButton(Ico.Back, { nav.pop() }, description = "Atrás")
             Text(card.displayTitle, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 modifier = Modifier.weight(1f).clickable { editingTitle = true })
             Box {
-                IconButton(Ico.More, { menu = true }, description = "More")
+                IconButton(Ico.More, { menu = true }, description = "Más")
                 DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text("Share") }, onClick = { menu = false; sharing = true })
-                    DropdownMenuItem(text = { Text("Add to collection") }, onClick = { menu = false; addTo = true })
-                    DropdownMenuItem(text = { Text("Edit title") }, onClick = { menu = false; editingTitle = true })
-                    if (card.status !in setOf(Status.PROCESSING, Status.UPDATING)) DropdownMenuItem(text = { Text("Analyse again") }, onClick = { menu = false; Pipeline.reanalyse(ctx, id) })
-                    DropdownMenuItem(text = { Text("Save as Markdown") }, onClick = { menu = false; Export.saveMarkdown(ctx, card) })
-                    DropdownMenuItem(text = { Text("Save as PDF") }, onClick = { menu = false; Export.savePdf(ctx, card) })
-                    if (card.type == TYPE_IMAGE) DropdownMenuItem(text = { Text("Save image to Photos") }, onClick = { menu = false; Export.saveImage(ctx, card) })
-                    if (card.type == TYPE_VOICE) DropdownMenuItem(text = { Text("Save recording") }, onClick = { menu = false; Export.saveAudio(ctx, card) })
-                    DropdownMenuItem(text = { Text("Delete capture", color = Palette.Red) }, onClick = { menu = false; confirmDelete = true })
+                    DropdownMenuItem(text = { Text("Compartir") }, onClick = { menu = false; sharing = true })
+                    DropdownMenuItem(text = { Text("Añadir a colección") }, onClick = { menu = false; addTo = true })
+                    DropdownMenuItem(text = { Text("Editar título") }, onClick = { menu = false; editingTitle = true })
+                    if (card.status !in setOf(Status.PROCESSING, Status.UPDATING)) DropdownMenuItem(text = { Text("Analizar de nuevo") }, onClick = { menu = false; Pipeline.reanalyse(ctx, id) })
+                    DropdownMenuItem(text = { Text("Guardar como Markdown") }, onClick = { menu = false; Export.saveMarkdown(ctx, card) })
+                    DropdownMenuItem(text = { Text("Guardar como PDF") }, onClick = { menu = false; Export.savePdf(ctx, card) })
+                    if (card.type == TYPE_IMAGE) DropdownMenuItem(text = { Text("Guardar imagen en Fotos") }, onClick = { menu = false; Export.saveImage(ctx, card) })
+                    if (card.type == TYPE_VOICE) DropdownMenuItem(text = { Text("Guardar grabación") }, onClick = { menu = false; Export.saveAudio(ctx, card) })
+                    DropdownMenuItem(text = { Text("Eliminar captura", color = Palette.Red) }, onClick = { menu = false; confirmDelete = true })
                 }
             }
         }
@@ -87,7 +87,7 @@ fun DetailScreen(nav: Nav, id: Long) {
                         Player(a, card.audioMs, emptyList(), onTranscript = { showText = !showText })
                         if (showText) {
                             Spacer(Modifier.height(8.dp))
-                            Text(card.transcript.ifBlank { "No transcript yet: it is made when the capture is analysed." },
+                            Text(card.transcript.ifBlank { "Aún no hay transcripción: se genera cuando se analiza la captura." },
                                 color = if (card.transcript.isBlank()) t.text3 else t.text, fontSize = 14.sp, lineHeight = 20.sp)
                         }
                     }
@@ -117,7 +117,7 @@ fun DetailScreen(nav: Nav, id: Long) {
             Spacer(Modifier.height(12.dp))
             Text(
                 listOfNotNull(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(card.created)),
-                    card.sourceApp?.let { "Saved from \"$it\"" }).joinToString(" · "),
+                    card.sourceApp?.let { "Guardado desde \"$it\"" }).joinToString(" · "),
                 fontSize = 12.sp, color = t.text3
             )
             if (!inCollections.isNullOrEmpty()) {
@@ -133,48 +133,48 @@ fun DetailScreen(nav: Nav, id: Long) {
             if (card.hasNotes) {
                 if (card.type == TYPE_VOICE) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Chip("Summary", voiceTab == 0) { voiceTab = 0 }
-                        Chip("Transcript", voiceTab == 1) { voiceTab = 1 }
+                        Chip("Resumen", voiceTab == 0) { voiceTab = 0 }
+                        Chip("Transcripción", voiceTab == 1) { voiceTab = 1 }
                     }
                     Spacer(Modifier.height(14.dp))
                 }
                 if (card.type != TYPE_VOICE || voiceTab == 0) {
-                    if (card.summary.isNotBlank()) Block("Summary") { Text(card.summary, color = t.text, fontSize = 15.sp, lineHeight = 22.sp) }
-                    if (card.details.isNotEmpty()) Block("Details") {
+                    if (card.summary.isNotBlank()) Block("Resumen") { Text(card.summary, color = t.text, fontSize = 15.sp, lineHeight = 22.sp) }
+                    if (card.details.isNotEmpty()) Block("Detalles") {
                         card.details.forEach { d ->
                             Row(Modifier.padding(vertical = 4.dp)) {
                                 Text(detailEmoji(d.label)?.let { "$it  ${d.label}" } ?: d.label, color = t.text3, fontSize = 13.sp, modifier = Modifier.width(124.dp))
                                 val geo = if (d.label == "Location") com.craft.capturespace.ai.PhotoInfo.parse(d.value) else null
                                 if (geo != null) {
                                     // Coordinates from the photo: opened in the person's maps app only when tapped.
-                                    Text(d.value, color = Palette.Blue, fontSize = 14.sp, modifier = Modifier.clickable(onClickLabel = "Open in maps") {
+                                    Text(d.value, color = Palette.Blue, fontSize = 14.sp, modifier = Modifier.clickable(onClickLabel = "Abrir en mapas") {
                                         try {
                                             ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
                                                 android.net.Uri.parse("geo:${geo.first},${geo.second}?q=${geo.first},${geo.second}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                                        } catch (_: Exception) { android.widget.Toast.makeText(ctx, "No maps app found.", android.widget.Toast.LENGTH_SHORT).show() }
+                                        } catch (_: Exception) { android.widget.Toast.makeText(ctx, "No se encontró ninguna aplicación de mapas.", android.widget.Toast.LENGTH_SHORT).show() }
                                     })
                                 } else SelectionContainer { Text(d.value, color = t.text, fontSize = 14.sp) }
                             }
                         }
                     }
-                    if (card.topics.isNotEmpty()) Block("Main Topics") { card.topics.forEach { Bullet(it) } }
-                    if (card.actions.isNotEmpty()) Block("Action Items") { card.actions.forEach { Bullet(it) } }
-                    if (card.keyMoments.isNotEmpty()) Block(if (card.type == TYPE_VOICE) "Key Moments" else "Key points") { card.keyMoments.forEach { Bullet(it) } }
-                    if (!items.isNullOrEmpty()) Block("Suggestions") {
+                    if (card.topics.isNotEmpty()) Block("Temas principales") { card.topics.forEach { Bullet(it) } }
+                    if (card.actions.isNotEmpty()) Block("Puntos de acción") { card.actions.forEach { Bullet(it) } }
+                    if (card.keyMoments.isNotEmpty()) Block(if (card.type == TYPE_VOICE) "Momentos clave" else "Puntos clave") { card.keyMoments.forEach { Bullet(it) } }
+                    if (!items.isNullOrEmpty()) Block("Sugerencias") {
                         items!!.forEach { it2 ->
                             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(8.dp).clip(CircleShape).background(if (it2.kind == "event") Palette.Red else t.text2))
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(it2.title, color = t.text, fontSize = 14.sp)
-                                    Text((if (it2.kind == "event") "Event · " else "Task · ") + whenLabel(ctx, it2), color = t.text3, fontSize = 12.sp)
+                                    Text((if (it2.kind == "event") "Evento · " else "Tarea · ") + whenLabel(ctx, it2), color = t.text3, fontSize = 12.sp)
                                 }
                                 if (it2.suggested) {
                                     // Found by the AI: nothing is created and no reminder is set until tapped.
-                                    Pill("Add", { repo.confirmItem(it2.id)?.let { c -> com.craft.capturespace.data.Reminders.schedule(ctx, c) } }, filled = false)
+                                    Pill("Añadir", { repo.confirmItem(it2.id)?.let { c -> com.craft.capturespace.data.Reminders.schedule(ctx, c) } }, filled = false)
                                     Spacer(Modifier.width(4.dp))
-                                    IconButton(Ico.Close, { repo.deleteItem(it2.id) }, description = "Dismiss suggestion")
-                                } else if (it2.kind == "event") IconButton(Ico.Calendar, { addToCalendar(ctx, it2) }, description = "Add to calendar")
+                                    IconButton(Ico.Close, { repo.deleteItem(it2.id) }, description = "Descartar sugerencia")
+                                } else if (it2.kind == "event") IconButton(Ico.Calendar, { addToCalendar(ctx, it2) }, description = "Añadir al calendario")
                                 else Checkbox(it2.done, { v -> repo.updateItem(it2.copy(done = v)) })
                             }
                         }
@@ -185,8 +185,8 @@ fun DetailScreen(nav: Nav, id: Long) {
                         }
                     }
                 } else {
-                    Block("Transcript") {
-                        SelectionContainer { Text(card.transcript.ifBlank { "No voice detected" }, color = t.text2, fontSize = 15.sp, lineHeight = 23.sp) }
+                    Block("Transcripción") {
+                        SelectionContainer { Text(card.transcript.ifBlank { "No se detectó voz" }, color = t.text2, fontSize = 15.sp, lineHeight = 23.sp) }
                     }
                 }
             }
@@ -196,19 +196,19 @@ fun DetailScreen(nav: Nav, id: Long) {
 
             // "Collections" with an "Add to collection" card, as in the original.
             Spacer(Modifier.height(18.dp))
-            Text("Collections", color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text("Colecciones", color = t.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(t.card).clickable { addTo = true }.padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(t.chip), contentAlignment = Alignment.Center) { Icon(Ico.Plus, t.text, 18.dp) }
                 Spacer(Modifier.width(14.dp))
-                Text("Add to collection", color = t.text, fontSize = 15.sp)
+                Text("Añadir a colección", color = t.text, fontSize = 15.sp)
             }
             if (card.hasNotes) { Spacer(Modifier.height(14.dp)); AiHint() }
 
             if (!related.isNullOrEmpty()) {
                 Spacer(Modifier.height(18.dp))
-                SectionLabel("Related captures")
+                SectionLabel("Capturas relacionadas")
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     related!!.forEach { r ->
@@ -228,17 +228,17 @@ fun DetailScreen(nav: Nav, id: Long) {
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },
         containerColor = t.card,
-        title = { Text("Delete capture") },
-        text = { Text("This capture will move to Trash. You can restore it from Trash within 30 days.") },
-        confirmButton = { TextButton(onClick = { confirmDelete = false; repo.moveToTrash(id); nav.pop() }) { Text("Delete", color = Palette.Red) } },
-        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel", color = t.text2) } }
+        title = { Text("Eliminar captura") },
+        text = { Text("Esta captura se moverá a la papelera. Puedes restaurarla desde la papelera en un plazo de 30 días.") },
+        confirmButton = { TextButton(onClick = { confirmDelete = false; repo.moveToTrash(id); nav.pop() }) { Text("Eliminar", color = Palette.Red) } },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar", color = t.text2) } }
     )
     if (editingTitle) {
         var v by remember { mutableStateOf(card.displayTitle) }
         AlertDialog(
             onDismissRequest = { editingTitle = false },
             containerColor = t.card,
-            title = { Text("Edit title") },
+            title = { Text("Editar título") },
             text = { OutlinedTextField(v, { v = it }, singleLine = true) },
             confirmButton = { TextButton(onClick = {
                 val changed = v.trim() != card.title.trim()
@@ -246,8 +246,8 @@ fun DetailScreen(nav: Nav, id: Long) {
                 // The new title is saved at once; the notes are made again with it as a label
                 // (a few seconds later, so quick successive edits make one analysis).
                 if (changed && App.instance.settings.autoAnalyze && card.status !in setOf(Status.NO_KEY, Status.OFF)) Pipeline.reanalyse(ctx, id, 2500)
-            }) { Text("Save", color = t.text) } },
-            dismissButton = { TextButton(onClick = { editingTitle = false }) { Text("Cancel", color = t.text2) } }
+            }) { Text("Guardar", color = t.text) } },
+            dismissButton = { TextButton(onClick = { editingTitle = false }) { Text("Cancelar", color = t.text2) } }
         )
     }
 }
@@ -259,12 +259,12 @@ private fun AnalysisState(card: Card) {
     when (card.status) {
         Status.PENDING, Status.PROCESSING -> Row(Modifier.padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Pulse(); Spacer(Modifier.width(8.dp))
-            Text("Processing. We will notify you when content is ready.", color = t.text2, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            if (card.status == Status.PROCESSING) { Spacer(Modifier.width(8.dp)); Pill("Stop", { Pipeline.stop(card.id) }, filled = false) }
+            Text("Procesando. Te avisaremos cuando el contenido esté listo.", color = t.text2, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            if (card.status == Status.PROCESSING) { Spacer(Modifier.width(8.dp)); Pill("Detener", { Pipeline.stop(card.id) }, filled = false) }
         }
         Status.UPDATING -> Row(Modifier.padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Pulse(); Spacer(Modifier.width(8.dp))
-            Text("Updating… The notes below are from the last analysis.", color = t.text2, fontSize = 14.sp)
+            Text("Actualizando… Las notas siguientes son del último análisis.", color = t.text2, fontSize = 14.sp)
         }
         Status.DONE -> card.error?.let { err ->
             // The last re-analysis failed: the notes shown are the earlier ones.
@@ -272,19 +272,19 @@ private fun AnalysisState(card: Card) {
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(err, color = t.text2, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
-                Pill("Retry", { Pipeline.reanalyse(ctx, card.id) })
+                Pill("Reintentar", { Pipeline.reanalyse(ctx, card.id) })
             }
         }
         Status.FAILED, Status.OFFLINE -> Column(Modifier.padding(bottom = 16.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(t.card).padding(14.dp)) {
-            Text(if (card.status == Status.OFFLINE) "Waiting" else "Analysis failed", color = t.text, fontWeight = FontWeight.Medium)
+            Text(if (card.status == Status.OFFLINE) "Esperando" else "Error en el análisis", color = t.text, fontWeight = FontWeight.Medium)
             card.error?.let { Text(it, color = t.text2, fontSize = 13.sp) }
             Spacer(Modifier.height(10.dp))
-            Pill("Retry", { Pipeline.reanalyse(ctx, card.id) })
+            Pill("Reintentar", { Pipeline.reanalyse(ctx, card.id) })
         }
         Status.NO_KEY, Status.OFF -> Column(Modifier.padding(bottom = 16.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(t.card).padding(14.dp)) {
-            Text(if (card.status == Status.NO_KEY) "Saved on this phone. Not analysed yet: " + (card.error ?: com.craft.capturespace.ai.LocalAi.statusLine) else "Automatic analysis is off.", color = t.text2, fontSize = 14.sp)
+            Text(if (card.status == Status.NO_KEY) "Guardado en este teléfono. Aún sin analizar: " + (card.error ?: com.craft.capturespace.ai.LocalAi.statusLine) else "El análisis automático está desactivado.", color = t.text2, fontSize = 14.sp)
             Spacer(Modifier.height(10.dp))
-            Pill("Start AI analysis", { App.instance.repo.setStatus(card.id, Status.PENDING); Pipeline.enqueue(ctx, card.id) }, enabled = com.craft.capturespace.ai.LocalAi.ready)
+            Pill("Iniciar análisis con IA", { App.instance.repo.setStatus(card.id, Status.PENDING); Pipeline.enqueue(ctx, card.id) }, enabled = com.craft.capturespace.ai.LocalAi.ready)
         }
     }
 }
@@ -312,18 +312,18 @@ private fun NoteEditor(card: Card) {
     val t = LocalTones.current
     var text by remember(card.id) { mutableStateOf(card.note) }
     var dirty by remember(card.id) { mutableStateOf(false) }
-    SectionLabel(if (card.type == TYPE_NOTE) "Note" else "Your note")
+    SectionLabel(if (card.type == TYPE_NOTE) "Nota" else "Tu nota")
     Spacer(Modifier.height(6.dp))
     OutlinedTextField(
         value = text, onValueChange = { text = it; dirty = true },
         modifier = Modifier.fillMaxWidth().heightIn(min = if (card.type == TYPE_NOTE) 160.dp else 70.dp),
-        placeholder = { Text("Add a note") }, shape = RoundedCornerShape(14.dp),
+        placeholder = { Text("Añadir una nota") }, shape = RoundedCornerShape(14.dp),
     )
     if (dirty) {
         Spacer(Modifier.height(8.dp))
         Row {
             Spacer(Modifier.weight(1f))
-            Pill("Save", {
+            Pill("Guardar", {
                 App.instance.repo.setNote(card.id, text)
                 dirty = false
                 if (card.type == TYPE_NOTE && App.instance.settings.autoAnalyze) {
@@ -350,7 +350,7 @@ private fun Player(path: String, durationMs: Long, marks: List<Long>, onTranscri
             player.setOnCompletionListener { playing = false; pos = 0 }
             player.prepareAsync()
         } catch (e: Exception) {
-            Toast.makeText(ctx, "Can't play this recording", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "No se puede reproducir esta grabación", Toast.LENGTH_SHORT).show()
         }
         onDispose { player.release() }
     }
@@ -363,7 +363,7 @@ private fun Player(path: String, durationMs: Long, marks: List<Long>, onTranscri
         Row(verticalAlignment = Alignment.CenterVertically) {
             Waveform(seed = path.hashCode().toLong(), modifier = Modifier.width(18.dp).height(14.dp), color = t.text2)
             Spacer(Modifier.weight(1f))
-            Text("Transcript ›", color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+            Text("Transcripción ›", color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onTranscript).padding(horizontal = 8.dp, vertical = 4.dp))
             Spacer(Modifier.weight(1f))
             Box(Modifier.size(36.dp).clip(CircleShape).clickable(enabled = ready) {
@@ -411,7 +411,7 @@ private fun ShareSheet(card: Card, onClose: () -> Unit) {
     val t = LocalTones.current
     val ctx = LocalContext.current
     val formats = buildList {
-        if (card.type == TYPE_IMAGE) add("image" to "Image")
+        if (card.type == TYPE_IMAGE) add("image" to "Imagen")
         if (card.type == TYPE_VOICE) add("image" to "Audio")
         add("pdf" to "PDF"); add("markdown" to "Markdown")
     }
@@ -434,9 +434,9 @@ private fun ShareSheet(card: Card, onClose: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(16.dp))
-            Pill("Share summary", { onClose(); Export.shareAs(ctx, card, format) }, Modifier.fillMaxWidth())
+            Pill("Compartir resumen", { onClose(); Export.shareAs(ctx, card, format) }, Modifier.fillMaxWidth())
             Spacer(Modifier.height(4.dp))
-            Text("Save summary", color = t.text, fontSize = 15.sp, modifier = Modifier.clip(RoundedCornerShape(50))
+            Text("Guardar resumen", color = t.text, fontSize = 15.sp, modifier = Modifier.clip(RoundedCornerShape(50))
                 .clickable { onClose(); Export.saveAs(ctx, card, format) }.padding(horizontal = 20.dp, vertical = 12.dp))
         }
     }
@@ -461,26 +461,26 @@ private fun LinkBlock(card: Card, l: com.craft.capturespace.data.Meta.Link) {
             Text(l.url, color = t.text2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             when {
                 l.state == "fetching" -> Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Pulse(); Spacer(Modifier.width(8.dp)); Text("Fetching the public preview…", color = t.text2, fontSize = 13.sp)
+                    Pulse(); Spacer(Modifier.width(8.dp)); Text("Obteniendo la vista previa pública…", color = t.text2, fontSize = 13.sp)
                 }
                 l.failed -> {
-                    Text(l.message ?: "Preview not available.", color = t.text2, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                    Text(l.message ?: "Vista previa no disponible.", color = t.text2, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                     if (l.state in setOf("offline", "timeout", "error", "blocked")) {
-                        Spacer(Modifier.height(8.dp)); Pill("Try again", { com.craft.capturespace.capture.LinkPreview.fetchThenAnalyse(ctx, card.id) }, filled = false)
+                        Spacer(Modifier.height(8.dp)); Pill("Reintentar", { com.craft.capturespace.capture.LinkPreview.fetchThenAnalyse(ctx, card.id) }, filled = false)
                     }
                 }
                 l.state == "asked" -> {
                     Text(com.craft.capturespace.capture.LinkConsent.MESSAGE, color = t.text2, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 8.dp))
                     Row(Modifier.padding(top = 10.dp)) {
-                        Pill("Fetch previews", { App.instance.settings.linkPreviews = "on"; com.craft.capturespace.capture.Importer.linkChoice(ctx, card.id, true) })
+                        Pill("Obtener vistas previas", { App.instance.settings.linkPreviews = "on"; com.craft.capturespace.capture.Importer.linkChoice(ctx, card.id, true) })
                         Spacer(Modifier.width(8.dp))
-                        Pill("Not now", { App.instance.settings.linkPreviews = "off"; com.craft.capturespace.capture.Importer.linkChoice(ctx, card.id, false) }, filled = false)
+                        Pill("Ahora no", { App.instance.settings.linkPreviews = "off"; com.craft.capturespace.capture.Importer.linkChoice(ctx, card.id, false) }, filled = false)
                     }
                 }
                 l.state == "skipped" || l.state == "new" -> {
-                    Text("Preview not fetched. Only the shared text was used.", color = t.text3, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                    Text("Vista previa no obtenida. Solo se usó el texto compartido.", color = t.text3, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                     Spacer(Modifier.height(8.dp))
-                    Pill("Fetch preview", { com.craft.capturespace.capture.LinkPreview.fetchThenAnalyse(ctx, card.id) }, filled = false)
+                    Pill("Obtener vista previa", { com.craft.capturespace.capture.LinkPreview.fetchThenAnalyse(ctx, card.id) }, filled = false)
                 }
             }
         }
@@ -494,16 +494,16 @@ private fun DocumentText(card: Card) {
     val t = LocalTones.current
     var shown by remember(card.id) { mutableIntStateOf(1_500) }
     val text = card.note
-    SectionLabel("Document text")
+    SectionLabel("Texto del documento")
     Spacer(Modifier.height(6.dp))
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(t.card).padding(14.dp)) {
         SelectionContainer { Text(text.take(shown).let { if (text.length > shown) it.trimEnd() + "…" else it }, color = t.text2, fontSize = 13.sp, lineHeight = 19.sp) }
         if (text.length > shown && shown < DOC_TEXT_MAX) {
             Spacer(Modifier.height(8.dp))
-            Text("Show more", color = Palette.Blue, fontSize = 13.sp, modifier = Modifier.clickable { shown = minOf(shown * 4, DOC_TEXT_MAX) })
+            Text("Mostrar más", color = Palette.Blue, fontSize = 13.sp, modifier = Modifier.clickable { shown = minOf(shown * 4, DOC_TEXT_MAX) })
         } else if (text.length > shown) {
             Spacer(Modifier.height(8.dp))
-            Text("Showing the first ${shown / 1000}k of ${text.length / 1000}k characters. The full text is still searchable.", color = t.text3, fontSize = 12.sp)
+            Text("Mostrando los primeros ${shown / 1000}k de ${text.length / 1000}k caracteres. El texto completo sigue siendo buscable.", color = t.text3, fontSize = 12.sp)
         }
     }
     Spacer(Modifier.height(18.dp))

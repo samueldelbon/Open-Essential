@@ -36,11 +36,11 @@ object Avatars {
     data class Avatar(val id: String, val res: Int, val description: String)
 
     val ALL = listOf(
-        Avatar("cat", R.drawable.avatar_cat, "Orange cat with headphones"),
-        Avatar("husky", R.drawable.avatar_husky, "Husky with a red scarf"),
-        Avatar("panda", R.drawable.avatar_panda, "Panda in a green hoodie and cap"),
-        Avatar("fox", R.drawable.avatar_fox, "Fox with goggles"),
-        Avatar("penguin", R.drawable.avatar_penguin, "Penguin with a yellow hat"),
+        Avatar("cat", R.drawable.avatar_cat, "Gato naranja con auriculares"),
+        Avatar("husky", R.drawable.avatar_husky, "Husky con bufanda roja"),
+        Avatar("panda", R.drawable.avatar_panda, "Panda con sudadera verde y gorra"),
+        Avatar("fox", R.drawable.avatar_fox, "Zorro con gafas"),
+        Avatar("penguin", R.drawable.avatar_penguin, "Pingüino con sombrero amarillo"),
     )
 
     /** The chosen id, shared by the bottom bar and Settings so a change shows at once. */
@@ -81,9 +81,9 @@ fun AvatarPicker() {
             Box(
                 Modifier.size(56.dp).then(ring(chosen == "none")).padding(4.dp).clip(CircleShape).background(t.chip)
                     .clickable(role = Role.RadioButton) { Avatars.set("none") }
-                    .semantics { contentDescription = "No profile picture"; selected = chosen == "none" },
+                    .semantics { contentDescription = "Sin foto de perfil"; selected = chosen == "none" },
                 contentAlignment = Alignment.Center
-            ) { Text("None", color = t.text2, fontSize = 12.sp) }
+            ) { Text("Ninguna", color = t.text2, fontSize = 12.sp) }
         }
         Avatars.ALL.forEach { a ->
             Box(
