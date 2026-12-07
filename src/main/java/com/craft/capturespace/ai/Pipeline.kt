@@ -612,7 +612,7 @@ ${ctxText.take(9000)}"""
         java.time.LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.forLanguageTag("es")))
 
     private fun now(): String =
-        ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE yyyy-MM-dd HH:mm z", Locale.forLanguageTag("es")))
+        ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM 'de' yyyy, HH:mm", Locale.forLanguageTag("es")))
 
     /**
      * Dates written in [text], worked out by code from when the capture was made. Measured on the
@@ -626,9 +626,10 @@ ${ctxText.take(9000)}"""
     }
 
     private fun common(card: Card, includeNote: Boolean = true, source: String = card.note) = """
-(Para resolver palabras como "mañana" o "el próximo viernes", no forman parte del contenido: hoy es ${today()}.)${dateHints(card, source)}
+(Para resolver palabras como "mañana", "hoy", "a las 10" o "el próximo viernes", que no forman parte del contenido: la fecha y hora actuales del teléfono son ${now()}.)${dateHints(card, source)}
+Las expresiones de tiempo ("mañana", "a las 10", "el viernes") solo sirven para calcular la fecha y la hora; nunca las añadas como una tarea ni como un punto de acción separado.
 ${languageLine()}
-Responde con un único objeto JSON compacto en una sola línea (sin indentación), con estas claves en este orden. Deja un campo vacío ("" o []) cuando el contenido no lo diga; nunca adivines. Copia nombres, lugares y palabras exactamente como están escritos. Escribe todos los valores en español, pero mantén los nombres de las claves en inglés.
+Responde con un único objeto JSON compacto en una sola línea (sin indentación), con estas claves en este orden. Deja un campo vacío ("" o []) cuando el contenido no lo diga; nunca adivines. Si no se menciona un lugar físico concreto en la nota, deja el campo de lugar vacío ("", null o []); nunca inventes un valor por defecto como "casa". Copia nombres, lugares y palabras exactamente como están escritos. Escribe todos los valores en español, pero mantén los nombres de las claves en inglés.
 - "title": un título breve (máximo 8 palabras).
 - "summary": 1-3 frases sobre qué es esto.
 - "highlights": hasta 5 puntos clave del contenido, una frase breve cada uno.
