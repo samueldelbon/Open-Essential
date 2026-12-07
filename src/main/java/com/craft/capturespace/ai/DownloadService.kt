@@ -76,7 +76,7 @@ class DownloadService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
-            .addAction(Notification.Action.Builder(null, "Cancel", cancel).build())
+            .addAction(Notification.Action.Builder(null, "Cancelar", cancel).build())
         if (total > 0) {
             b.setContentText("${done / 1_000_000} of ${total / 1_000_000} MB")
             b.setProgress(1000, ((done * 1000) / total).toInt(), false)

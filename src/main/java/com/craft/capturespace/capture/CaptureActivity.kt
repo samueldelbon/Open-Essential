@@ -289,7 +289,7 @@ class CaptureActivity : ComponentActivity() {
                                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable { voice?.first?.delete(); voice = null }.padding(6.dp))
                         }
                         else -> {
-                            if (text.isEmpty()) Text("Add a note", color = Palette.InputText.copy(alpha = 0.7f), fontSize = 15.sp)
+                            if (text.isEmpty()) Text("Añadir una nota", color = Palette.InputText.copy(alpha = 0.7f), fontSize = 15.sp)
                             BasicTextField(
                                 text, { text = it },
                                 textStyle = androidx.compose.ui.text.TextStyle(color = Palette.InputText, fontSize = 15.sp),
@@ -356,7 +356,7 @@ class CaptureActivity : ComponentActivity() {
                 Icon(Ico.Mic, Palette.InputText, 20.dp)
             }
             Box(Modifier.weight(1f).padding(horizontal = 6.dp)) {
-                if (text.isEmpty()) Text("Add a note", color = Palette.InputText.copy(alpha = 0.6f), fontSize = 15.sp)
+                if (text.isEmpty()) Text("Añadir una nota", color = Palette.InputText.copy(alpha = 0.6f), fontSize = 15.sp)
                 androidx.compose.foundation.text.BasicTextField(
                     value = text, onValueChange = { text = it },
                     textStyle = androidx.compose.ui.text.TextStyle(color = Palette.InputText, fontSize = 15.sp),
@@ -375,7 +375,7 @@ class CaptureActivity : ComponentActivity() {
             ) { Text("→", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium) }
         }
         Spacer(Modifier.height(10.dp))
-        Text("Cancel", color = t.text2, fontSize = 13.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { finish() }.padding(8.dp))
+        Text("Cancelar", color = t.text2, fontSize = 13.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { finish() }.padding(8.dp))
     }
 
     @Composable

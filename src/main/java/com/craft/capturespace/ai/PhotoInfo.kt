@@ -41,5 +41,5 @@ object PhotoInfo {
         return (if (m.groupValues[2] == "S") -lat else lat) to (if (m.groupValues[4] == "W") -lon else lon)
     }
 
-    fun takenText(t: LocalDateTime): String = t.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy, h:mm a", Locale.ENGLISH))
+    fun takenText(t: LocalDateTime): String = t.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy, H:mm", Locale.forLanguageTag("es")))
 }

@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
 import com.craft.capturespace.ai.Pipeline
+import com.craft.capturespace.data.CloudPrefs
 import com.craft.capturespace.data.Notifications
 import com.craft.capturespace.data.Repo
 import com.craft.capturespace.data.Settings
@@ -18,11 +19,14 @@ class App : Application() {
         private set
     lateinit var settings: Settings
         private set
+    lateinit var cloud: CloudPrefs
+        private set
 
     override fun onCreate() {
         super.onCreate()
         instance = this
         settings = Settings(this)
+        cloud = CloudPrefs(this)
         // No AI key is used: erase any key an earlier version saved on this phone.
         settings.forgetOldAiKey()
         repo = Repo(this)

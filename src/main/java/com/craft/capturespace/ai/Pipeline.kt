@@ -103,7 +103,7 @@ object Pipeline {
     suspend fun resumePending(ctx: Context) {
         val repo = App.instance.repo
         repo.cardsWithStatus(Status.PENDING, Status.PROCESSING, Status.UPDATING, Status.OFFLINE).forEach { process(ctx, it.id) }
-        if (LocalAi.ready) repo.cardsWithStatus(Status.NO_KEY).forEach { process(ctx, it.id) }
+        if (LocalAi.ready || CloudAi.configured) repo.cardsWithStatus(Status.NO_KEY).forEach { process(ctx, it.id) }
     }
 
     fun process(ctx: Context, id: Long) {
@@ -127,7 +127,7 @@ object Pipeline {
         // A card with notes is updated in place: its old notes stay until the new ones are saved.
         val updating = card.status == Status.UPDATING
         // Waits as "Not analysed" (with the reason) until the engine and its models are on the phone.
-        if (!LocalAi.ready) {
+        if (!LocalAi.ready && !CloudAi.configured) {
             if (updating) repo.setStatus(id, Status.DONE, "Couldn't update: " + LocalAi.statusLine)
             else repo.setStatus(id, Status.NO_KEY, LocalAi.statusLine)
             return
@@ -167,7 +167,7 @@ object Pipeline {
                         "\nJunto con la imagen, la persona grabó esta nota de voz (transcripción automática, puede contener errores): \"${it.text.take(3000)}\"\n" +
                             "Usa lo que dijo para decidir el título, las tareas y los recordatorios."
                     } ?: "");
-                    { extra -> LocalAi.analyseImage(ctx, systemPrompt(), p + extra, rgb, w, h, NotesGrammar.MAX_TOKENS, grammar = NotesGrammar.build(false)) }
+                    { extra -> analyseImage(ctx, p + extra, rgb, w, h, NotesGrammar.build(false)) }
                 }
                 TYPE_VOICE -> {
                     val f = File(card.file ?: throw AiException("The audio file is missing."))
@@ -180,7 +180,7 @@ object Pipeline {
                     if (t.text.isBlank()) throw AiException("No speech was recognised in this recording.")
                     transcript = t
                     val p = voicePrompt(card, t.text);
-                    { extra -> LocalAi.summariseText(ctx, systemPrompt(), p + extra, NotesGrammar.MAX_TOKENS, grammar = NotesGrammar.build(true)) }
+                    { extra -> summarise(ctx, p + extra, NotesGrammar.MAX_TOKENS, grammar = NotesGrammar.build(true)) }
                 }
                 else -> {
                     if (card.note.isBlank()) throw AiException("Nothing to analyse yet.")
@@ -200,7 +200,7 @@ object Pipeline {
                             // A shared chat's picture is mostly text: read at the higher detail.
                             val (rgb, w, h) = loadRgb(picture.path, if (link.kind == "AI chat") ImagePolicy.DETAIL_SIDE else ImagePolicy.DEFAULT_SIDE)
                             val p = linkPrompt(card, link, true);
-                            { extra -> LocalAi.analyseImage(ctx, systemPrompt(), p + extra, rgb, w, h, NotesGrammar.MAX_TOKENS, grammar = NotesGrammar.build(false)) }
+                            { extra -> analyseImage(ctx, p + extra, rgb, w, h, NotesGrammar.build(false)) }
                         }
                         // A link that couldn't be read and nothing but its address was shared: there is
                         // nothing for the model to describe (seen on the phone: "User requested login").
@@ -212,12 +212,12 @@ object Pipeline {
                         }
                         link != null -> {
                             val p = linkPrompt(card, link, false);
-                            { extra -> LocalAi.summariseText(ctx, systemPrompt(), p + extra, NotesGrammar.MAX_TOKENS, grammar = NotesGrammar.build(false)) }
+                            { extra -> summarise(ctx, p + extra, NotesGrammar.MAX_TOKENS, grammar = NotesGrammar.build(false)) }
                         }
                         else -> {
                             val digest = digest(ctx, card.note) { stopCheck(id, timedOut) }
                             // If the final prompt still doesn't fit the model's window, try once with a shorter digest.
-                            val notes = { body: String, extra: String -> LocalAi.summariseText(ctx, systemPrompt(), notePrompt(card, body, digest.second) + extra, NotesGrammar.MAX_TOKENS, grammar = NotesGrammar.build(false)) };
+                            val notes = { body: String, extra: String -> summarise(ctx, notePrompt(card, body, digest.second) + extra, NotesGrammar.MAX_TOKENS, grammar = NotesGrammar.build(false)) };
                             { extra ->
                                 try { notes(digest.first, extra) } catch (e: AiException) {
                                     if (!e.userMessage.contains("too long", true)) throw e
@@ -274,6 +274,45 @@ object Pipeline {
         if (timedOut.get() || synchronized(stopped) { id in stopped }) throw AiException("Cancelled.")
     }
 
+    /** The same notes rules plus an explicit, machine-friendly JSON-only reply for cloud models. */
+    private fun cloudSystemPrompt(): String =
+        systemPrompt() + "\nResponde únicamente con un objeto JSON válido, sin bloques de código markdown ni texto antes o después."
+
+    /**
+     * Text analysis: the selected cloud provider first when one is configured, then the on-device
+     * model. [json] adds the JSON-only instruction to the cloud system prompt (off for free-form answers).
+     */
+    private fun summarise(
+        ctx: Context,
+        prompt: String,
+        maxTokens: Int = NotesGrammar.MAX_TOKENS,
+        sampling: Sampling = Sampling.NOTES,
+        grammar: String? = null,
+        json: Boolean = true,
+    ): String {
+        if (CloudAi.configured) {
+            val cloud = CloudAi.summariseText(if (json) cloudSystemPrompt() else systemPrompt(), prompt)
+            if (!cloud.isNullOrBlank()) return cloud.trim()
+        }
+        return LocalAi.summariseText(ctx, systemPrompt(), prompt, maxTokens, sampling, grammar)
+    }
+
+    /** Picture analysis: the cloud first when configured, then the on-device picture model. */
+    private fun analyseImage(
+        ctx: Context,
+        prompt: String,
+        rgb: ByteArray,
+        w: Int,
+        h: Int,
+        grammar: String? = null,
+    ): String {
+        if (CloudAi.configured) {
+            val cloud = CloudAi.analyseImage(cloudSystemPrompt(), prompt, rgb, w, h)
+            if (!cloud.isNullOrBlank()) return cloud.trim()
+        }
+        return LocalAi.analyseImage(ctx, systemPrompt(), prompt, rgb, w, h, NotesGrammar.MAX_TOKENS, grammar = grammar)
+    }
+
     /**
      * The text the notes are made from. A short text is used as it is. A long document is read the
      * way a person skims one: its beginning as written (title, authors, abstract or introduction),
@@ -294,8 +333,7 @@ object Pipeline {
         for (i in pick) {
             check()
             if (android.os.SystemClock.elapsedRealtime() - t0 > DIGEST_BUDGET_MS) break
-            val s = LocalAi.summariseText(ctx, systemPrompt(),
-                "Resume esta parte de un documento más largo en 2-4 frases factuales. Conserva nombres, fechas, números y decisiones; no añadas nada. Escribe en español.\n\"\"\"\n${parts[i]}\n\"\"\"", 180)
+            val s = summarise(ctx, "Resume esta parte de un documento más largo en 2-4 frases factuales. Conserva nombres, fechas, números y decisiones; no añadas nada. Escribe en español.\n\"\"\"\n${parts[i]}\n\"\"\"", 180)
             sb.append("Parte ${i + 2} de ${parts.size + 1}: ").append(NotesCleaner.text(s).take(600)).append('\n')
             read++
         }
@@ -313,7 +351,11 @@ object Pipeline {
 
     /** The model's reply as a JSON object with at least a title or summary, or null. */
     internal fun parseNotes(text: String): JSONObject? {
-        val t = text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        // Cloud models sometimes wrap the object in markdown fences: drop the backticks before parsing.
+        val t = text.trim()
+            .replace(Regex("(?s)^```(?:json)?\\s*"), "")
+            .replace(Regex("(?s)\\s*```$"), "")
+            .trim()
         val start = t.indexOf('{'); val end = t.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         return try {
@@ -383,7 +425,7 @@ object Pipeline {
         }
         // A photo's own information (EXIF): when it was taken and, if saved by the camera, where.
         if (card.type == TYPE_IMAGE) card.file?.let { PhotoInfo.read(it) }?.let { p ->
-            p.taken?.let { known += Detail("Taken", PhotoInfo.takenText(it)) }
+            p.taken?.let { known += Detail("Capturada", PhotoInfo.takenText(it)) }
             if (p.hasLocation) known += Detail("Location", PhotoInfo.coords(p.lat!!, p.lon!!))
             p.camera?.let { known += Detail("Camera", it) }
         }
@@ -533,7 +575,7 @@ object Pipeline {
 
         var answer: String? = null
         var shownNote = note
-        if (LocalAi.ready && isQuestion(q) && scored.isNotEmpty()) {
+        if ((LocalAi.ready || CloudAi.configured) && isQuestion(q) && scored.isNotEmpty()) {
             answer = try {
                 ask(q, scored.take(6))
             } catch (e: AiException) {
@@ -579,7 +621,7 @@ Pregunta: $question
 
 Capturas:
 ${ctxText.take(9000)}"""
-        return LocalAi.summariseText(App.instance, systemPrompt(), prompt, 200, Sampling.TEXT_CARD).trim()
+        return summarise(App.instance, prompt, 200, Sampling.TEXT_CARD, json = false).trim()
     }
 
     /** Candidate captures for a new collection with this name (smart collection): word matches on this phone. */

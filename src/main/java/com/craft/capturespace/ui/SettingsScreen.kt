@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -37,6 +38,7 @@ import com.craft.capturespace.R
 import com.craft.capturespace.ai.LocalAi
 import com.craft.capturespace.ai.Pipeline
 import com.craft.capturespace.capture.CaptureActivity
+import com.craft.capturespace.data.CloudPrefs
 import com.craft.capturespace.data.Notifications
 import com.craft.capturespace.data.Reminders
 import com.craft.capturespace.shortcuts.CaptureTile
@@ -80,6 +82,15 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
     var reminders by remember { mutableStateOf(s.reminders) }
     var lead by remember { mutableIntStateOf(s.reminderLeadMinutes) }
 
+    val cloud = App.instance.cloud
+    var cloudProvider by remember { mutableStateOf(cloud.provider) }
+    var geminiKey by remember { mutableStateOf(cloud.key(CloudPrefs.GEMINI)) }
+    var geminiModel by remember { mutableStateOf(cloud.model(CloudPrefs.GEMINI)) }
+    var groqKey by remember { mutableStateOf(cloud.key(CloudPrefs.GROQ)) }
+    var groqModel by remember { mutableStateOf(cloud.model(CloudPrefs.GROQ)) }
+    var openrouterKey by remember { mutableStateOf(cloud.key(CloudPrefs.OPENROUTER)) }
+    var openrouterModel by remember { mutableStateOf(cloud.model(CloudPrefs.OPENROUTER)) }
+
     Column(Modifier.fillMaxSize().background(t.bg)) {
         TopBar("Ajustes", nav)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -100,7 +111,47 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 Pill("Gestionar modelos en el dispositivo", { nav.push(Screen.Models) }, Modifier.fillMaxWidth(), filled = false)
                 Spacer(Modifier.height(6.dp))
-                Toggle("Analizar nuevas capturas automáticamente", "Se ejecuta en este teléfono. Los resultados pueden ser incorrectos.", auto) { auto = it; s.autoAnalyze = it }
+                Toggle("Analizar nuevas capturas automáticamente", "Se ejecuta en este teléfono o en la nube si configuras un proveedor.", auto) { auto = it; s.autoAnalyze = it }
+            }
+
+            // ---------------- Cloud AI ----------------
+            Group("IA en la Nube (APIs)") {
+                Text(
+                    "Usa un proveedor en la nube para el análisis. Si falla, tarda demasiado o no hay conexión, la app vuelve al motor local.",
+                    color = t.text2, fontSize = 12.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                Choice("Proveedor principal", cloudProvider, listOf(
+                    CloudPrefs.AUTO to "Automático",
+                    CloudPrefs.GEMINI.id to "Gemini",
+                    CloudPrefs.GROQ.id to "Groq",
+                    CloudPrefs.OPENROUTER.id to "OpenRouter",
+                    CloudPrefs.LOCAL to "Solo Local",
+                )) { cloudProvider = it; cloud.provider = it }
+
+                CloudKeyField(
+                    provider = CloudPrefs.GEMINI,
+                    apiKey = geminiKey,
+                    onApiKey = { geminiKey = it; cloud.setKey(CloudPrefs.GEMINI, it) },
+                    model = geminiModel,
+                    onModel = { geminiModel = it; cloud.setModel(CloudPrefs.GEMINI, it) },
+                )
+                CloudKeyField(
+                    provider = CloudPrefs.GROQ,
+                    apiKey = groqKey,
+                    onApiKey = { groqKey = it; cloud.setKey(CloudPrefs.GROQ, it) },
+                    model = groqModel,
+                    onModel = { groqModel = it; cloud.setModel(CloudPrefs.GROQ, it) },
+                )
+                CloudKeyField(
+                    provider = CloudPrefs.OPENROUTER,
+                    apiKey = openrouterKey,
+                    onApiKey = { openrouterKey = it; cloud.setKey(CloudPrefs.OPENROUTER, it) },
+                    model = openrouterModel,
+                    onModel = { openrouterModel = it; cloud.setModel(CloudPrefs.OPENROUTER, it) },
+                )
+
+                Text("Sin claves configuradas, todas las capturas se analizan en este teléfono.", color = t.text3, fontSize = 12.sp)
             }
 
             // ---------------- Shortcuts ----------------
@@ -267,6 +318,40 @@ private fun Choice(title: String, value: String, options: List<Pair<String, Stri
             }
         }
     }
+}
+
+@Composable
+private fun CloudKeyField(
+    provider: CloudPrefs.Provider,
+    apiKey: String,
+    onApiKey: (String) -> Unit,
+    model: String,
+    onModel: (String) -> Unit,
+) {
+    val t = LocalTones.current
+    var visible by remember(provider.id) { mutableStateOf(false) }
+    Text(provider.label, color = t.text, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 10.dp))
+    OutlinedTextField(
+        value = apiKey,
+        onValueChange = onApiKey,
+        label = { Text("API Key") },
+        singleLine = true,
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        trailingIcon = {
+            TextButton(onClick = { visible = !visible }) {
+                Text(if (visible) "Ocultar" else "Mostrar", color = t.text2, fontSize = 12.sp)
+            }
+        },
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+    )
+    OutlinedTextField(
+        value = model,
+        onValueChange = onModel,
+        label = { Text("Modelo") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+    )
 }
 
 @Composable
