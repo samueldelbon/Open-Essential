@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -92,6 +93,9 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
     var openrouterKey by remember { mutableStateOf(cloud.key(CloudPrefs.OPENROUTER)) }
     var openrouterModel by remember { mutableStateOf(cloud.model(CloudPrefs.OPENROUTER)) }
     var cloudStatus by remember(tick) { mutableStateOf(cloud.lastStatus) }
+    var geminiStatus by remember(tick) { mutableStateOf(cloud.geminiStatus) }
+    var groqStatus by remember(tick) { mutableStateOf(cloud.groqStatus) }
+    var openrouterStatus by remember(tick) { mutableStateOf(cloud.openrouterStatus) }
     var testingCloud by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(t.bg)) {
@@ -142,11 +146,18 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                         testingCloud = true
                         cloudStatus = "Probando…"
                         scope.launch {
-                            cloudStatus = withContext(Dispatchers.IO) { CloudAi.testConnection() }
+                            withContext(Dispatchers.IO) { CloudAi.testAllConnections() }
+                            geminiStatus = cloud.geminiStatus
+                            groqStatus = cloud.groqStatus
+                            openrouterStatus = cloud.openrouterStatus
+                            cloudStatus = "Comprobación completada"
                             testingCloud = false
                         }
                     }
                 }, Modifier.fillMaxWidth(), filled = false, enabled = !testingCloud)
+
+                Spacer(Modifier.height(8.dp))
+                ConnectionStatusCard(geminiStatus, groqStatus, openrouterStatus)
 
                 CloudKeyField(
                     provider = CloudPrefs.GEMINI,
@@ -338,6 +349,34 @@ private fun Choice(title: String, value: String, options: List<Pair<String, Stri
         }
     }
 }
+
+@Composable
+private fun ConnectionStatusCard(gemini: String, groq: String, openrouter: String) {
+    val t = LocalTones.current
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.card2).padding(12.dp),
+    ) {
+        ProviderStatusRow("Gemini", gemini, t.text2, t.text3)
+        ProviderStatusRow("Groq", groq, t.text2, t.text3)
+        ProviderStatusRow("OpenRouter", openrouter, t.text2, t.text3)
+    }
+}
+
+@Composable
+private fun ProviderStatusRow(label: String, status: String, labelColor: Color, neutralColor: Color) {
+    val value = status.ifBlank { "Sin comprobar" }
+    val color = when {
+        value.startsWith("Conectado") -> StatusGreen
+        value.startsWith("Desconectado") -> Palette.Red
+        else -> neutralColor
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("$label: ", color = labelColor, fontSize = 12.sp)
+        Text(value, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+private val StatusGreen = Color(0xFF2E7D32)
 
 @Composable
 private fun CloudKeyField(

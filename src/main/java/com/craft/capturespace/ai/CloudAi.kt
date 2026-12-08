@@ -36,18 +36,25 @@ object CloudAi {
         request(systemPrompt, userPrompt, READ_TIMEOUT_MS)
 
     /**
-     * A tiny round-trip to the configured providers, to check the keys and network from Settings.
-     * Returns the resulting [CloudPrefs.lastStatus] so the screen can show it.
+     * Checks every provider independently and stores a per-provider status in [CloudPrefs].
+     * With no key it stores "Sin API cargada"; otherwise "Conectado" or "Desconectado (...)".
      */
-    fun testConnection(): String {
-        if (prefs.candidates().isEmpty()) {
-            prefs.lastStatus = "Sin proveedores configurados (solo local)"
-            return prefs.lastStatus
+    fun testAllConnections() {
+        for (p in CloudPrefs.PROVIDERS) prefs.setStatus(p, probe(p))
+    }
+
+    private fun probe(p: CloudPrefs.Provider): String {
+        if (!prefs.hasKey(p)) return "Sin API cargada"
+        return try {
+            val reply = post(p, "Responde solo con la palabra OK.", "Responde solo con la palabra OK.", READ_TIMEOUT_MS)
+            when {
+                reply.code !in 200..299 -> "Desconectado (HTTP ${reply.code})"
+                parseReply(reply.body).isNullOrBlank() -> "Desconectado (respuesta vacía)"
+                else -> "Conectado"
+            }
+        } catch (e: Exception) {
+            "Desconectado (${errorBrief(e)})"
         }
-        prefs.lastStatus = "Probando…"
-        request("Responde solo con la palabra OK.", "Responde solo con la palabra OK.", READ_TIMEOUT_MS)
-        if (prefs.lastStatus == "Probando…") prefs.lastStatus = "Error: sin respuesta"
-        return prefs.lastStatus
     }
 
     /** Reads a picture given as RGB bytes; the image is sent inline as a Base64 JPEG. */
@@ -90,6 +97,29 @@ object CloudAi {
         userContent: Any,
         readTimeoutMs: Int,
     ): String? {
+        val reply = post(p, systemPrompt, userContent, readTimeoutMs)
+        if (reply.code !in 200..299) {
+            val detail = reply.body.replace(Regex("\\s+"), " ").trim().take(160)
+            prefs.lastStatus = "Error ${p.label} HTTP ${reply.code}" + (if (detail.isNotBlank()) ": $detail" else "")
+            Log.w(TAG, "${p.id} HTTP ${reply.code}")
+            return null
+        }
+        val out = parseReply(reply.body)
+        if (out.isNullOrBlank()) {
+            prefs.lastStatus = "Error ${p.label}: respuesta vacía"
+            return null
+        }
+        return out
+    }
+
+    private data class HttpReply(val code: Int, val body: String)
+
+    private fun post(
+        p: CloudPrefs.Provider,
+        systemPrompt: String,
+        userContent: Any,
+        readTimeoutMs: Int,
+    ): HttpReply {
         val body = JSONObject().apply {
             put("model", prefs.model(p))
             put("messages", JSONArray().apply {
@@ -118,22 +148,16 @@ object CloudAi {
             val code = c.responseCode
             val stream = if (code in 200..299) c.inputStream else c.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                val detail = text.replace(Regex("\\s+"), " ").trim().take(160)
-                prefs.lastStatus = "Error ${p.label} HTTP $code" + (if (detail.isNotBlank()) ": $detail" else "")
-                Log.w(TAG, "${p.id} HTTP $code")
-                return null
-            }
-            val reply = parseReply(text)
-            if (reply.isNullOrBlank()) {
-                prefs.lastStatus = "Error ${p.label}: respuesta vacía"
-                return null
-            }
-            return reply
+            return HttpReply(code, text)
         } finally {
             c.disconnect()
         }
     }
+
+    /** A short human-readable reason for a failed round-trip. */
+    private fun errorBrief(e: Exception): String =
+        e.message?.replace(Regex("\\s+"), " ")?.trim()?.take(60)?.takeIf { it.isNotBlank() }
+            ?: e.javaClass.simpleName
 
     /** Extracts `choices[0].message.content` from an OpenAI-compatible reply. */
     private fun parseReply(json: String): String? = try {
