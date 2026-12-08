@@ -35,6 +35,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.craft.capturespace.App
 import com.craft.capturespace.R
+import com.craft.capturespace.ai.CloudAi
 import com.craft.capturespace.ai.LocalAi
 import com.craft.capturespace.ai.Pipeline
 import com.craft.capturespace.capture.CaptureActivity
@@ -90,6 +91,8 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
     var groqModel by remember { mutableStateOf(cloud.model(CloudPrefs.GROQ)) }
     var openrouterKey by remember { mutableStateOf(cloud.key(CloudPrefs.OPENROUTER)) }
     var openrouterModel by remember { mutableStateOf(cloud.model(CloudPrefs.OPENROUTER)) }
+    var cloudStatus by remember(tick) { mutableStateOf(cloud.lastStatus) }
+    var testingCloud by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(t.bg)) {
         TopBar("Ajustes", nav)
@@ -128,6 +131,22 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                     CloudPrefs.OPENROUTER.id to "OpenRouter",
                     CloudPrefs.LOCAL to "Solo Local",
                 )) { cloudProvider = it; cloud.provider = it }
+
+                Text(
+                    if (cloudStatus.isBlank()) "Sin comprobar" else cloudStatus,
+                    color = t.text2, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)
+                )
+                Spacer(Modifier.height(6.dp))
+                Pill(if (testingCloud) "Probando…" else "Probar conexión", {
+                    if (!testingCloud) {
+                        testingCloud = true
+                        cloudStatus = "Probando…"
+                        scope.launch {
+                            cloudStatus = withContext(Dispatchers.IO) { CloudAi.testConnection() }
+                            testingCloud = false
+                        }
+                    }
+                }, Modifier.fillMaxWidth(), filled = false, enabled = !testingCloud)
 
                 CloudKeyField(
                     provider = CloudPrefs.GEMINI,

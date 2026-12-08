@@ -40,6 +40,11 @@ class CloudPrefs(ctx: Context) {
 
     fun hasKey(p: Provider): Boolean = key(p).isNotBlank()
 
+    /** Last cloud result or HTTP error, e.g. "OK (Gemini)" or "Error Gemini HTTP 400: ...". */
+    var lastStatus: String
+        get() = prefs.getString(KEY_LAST_STATUS, "") ?: ""
+        set(v) = prefs.edit().putString(KEY_LAST_STATUS, v).apply()
+
     /**
      * Providers to try, in order. Empty when the cloud is off or no key is configured.
      * The chosen provider goes first; the rest with a key follow as fallbacks.
@@ -80,5 +85,6 @@ class CloudPrefs(ctx: Context) {
         fun byId(id: String): Provider? = PROVIDERS.firstOrNull { it.id == id }
 
         private const val KEY_PROVIDER = "provider"
+        private const val KEY_LAST_STATUS = "last_status"
     }
 }

@@ -32,9 +32,22 @@ object CloudAi {
     val configured: Boolean get() = prefs.candidates().isNotEmpty()
 
     /** Text in, text out, or null when every provider fails (or none is configured). */
-    fun summariseText(systemPrompt: String, userPrompt: String): String? {
-        val content = JSONObject().put("type", "text").put("text", userPrompt)
-        return request(systemPrompt, content, READ_TIMEOUT_MS)
+    fun summariseText(systemPrompt: String, userPrompt: String): String? =
+        request(systemPrompt, userPrompt, READ_TIMEOUT_MS)
+
+    /**
+     * A tiny round-trip to the configured providers, to check the keys and network from Settings.
+     * Returns the resulting [CloudPrefs.lastStatus] so the screen can show it.
+     */
+    fun testConnection(): String {
+        if (prefs.candidates().isEmpty()) {
+            prefs.lastStatus = "Sin proveedores configurados (solo local)"
+            return prefs.lastStatus
+        }
+        prefs.lastStatus = "Probando…"
+        request("Responde solo con la palabra OK.", "Responde solo con la palabra OK.", READ_TIMEOUT_MS)
+        if (prefs.lastStatus == "Probando…") prefs.lastStatus = "Error: sin respuesta"
+        return prefs.lastStatus
     }
 
     /** Reads a picture given as RGB bytes; the image is sent inline as a Base64 JPEG. */
@@ -59,9 +72,14 @@ object CloudAi {
                 call(p, systemPrompt, userContent, readTimeoutMs)
             } catch (e: Exception) {
                 Log.w(TAG, "${p.id} unavailable: ${e.javaClass.simpleName}")
+                prefs.lastStatus = "Error ${p.label}: ${e.javaClass.simpleName}" +
+                    (e.message?.takeIf { it.isNotBlank() }?.let { ": " + it.take(120) } ?: "")
                 null
             }
-            if (!out.isNullOrBlank()) return out.trim()
+            if (!out.isNullOrBlank()) {
+                prefs.lastStatus = "OK (${p.label})"
+                return out.trim()
+            }
         }
         return null
     }
@@ -101,10 +119,17 @@ object CloudAi {
             val stream = if (code in 200..299) c.inputStream else c.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
+                val detail = text.replace(Regex("\\s+"), " ").trim().take(160)
+                prefs.lastStatus = "Error ${p.label} HTTP $code" + (if (detail.isNotBlank()) ": $detail" else "")
                 Log.w(TAG, "${p.id} HTTP $code")
                 return null
             }
-            return parseReply(text)
+            val reply = parseReply(text)
+            if (reply.isNullOrBlank()) {
+                prefs.lastStatus = "Error ${p.label}: respuesta vacía"
+                return null
+            }
+            return reply
         } finally {
             c.disconnect()
         }

@@ -94,9 +94,9 @@ object LocalAi {
     val statusLine: String
         get() = when {
             engineProblem != null -> engineProblem!!
-            !Models.allReady() -> "Import or download the three model files to analyse captures on this phone."
-            !proven -> "Engine included. It hasn't been checked on this phone yet: run \"Check the engine\" in Settings › On-device AI."
-            else -> "Captures are analysed on this phone."
+            !Models.allReady() -> "Importa o descarga los tres archivos de modelo para analizar capturas en este teléfono."
+            !proven -> "Motor incluido. Aún no se ha comprobado en este teléfono: ejecuta \"Comprobar el motor\" en Ajustes › Análisis con IA."
+            else -> "Las capturas se analizan en este teléfono."
         }
 
     fun busy(): Boolean = busyHandle.first != 0L
