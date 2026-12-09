@@ -98,7 +98,7 @@ class CloudPrefs(ctx: Context) {
             id = "groq",
             label = "Groq",
             endpoint = "https://api.groq.com/openai/v1/chat/completions",
-            defaultModel = "meta-llama/llama-4-maverick-17b-128e-instruct",
+            defaultModel = "llama-3.3-70b-versatile",
         )
         val OPENROUTER = Provider(
             id = "openrouter",

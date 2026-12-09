@@ -45,9 +45,7 @@ import com.craft.capturespace.data.Notifications
 import com.craft.capturespace.data.Reminders
 import com.craft.capturespace.shortcuts.CaptureTile
 import com.craft.capturespace.shortcuts.KeyService
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -141,16 +139,20 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                     color = t.text2, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)
                 )
                 Spacer(Modifier.height(6.dp))
-                Pill(if (testingCloud) "Probando…" else "Probar conexión", {
+                Pill(if (testingCloud) "Probando..." else "Probar conexión", {
                     if (!testingCloud) {
                         testingCloud = true
-                        cloudStatus = "Probando…"
+                        cloudStatus = "Probando..."
+                        geminiStatus = "Probando..."
+                        groqStatus = "Probando..."
+                        openrouterStatus = "Probando..."
                         scope.launch {
-                            withContext(Dispatchers.IO) { CloudAi.testAllConnections() }
+                            // The three providers run in parallel on Dispatchers.IO (8 s each).
+                            val done = CloudAi.testAllConnections()
                             geminiStatus = cloud.geminiStatus
                             groqStatus = cloud.groqStatus
                             openrouterStatus = cloud.openrouterStatus
-                            cloudStatus = "Comprobación completada"
+                            cloudStatus = done
                             testingCloud = false
                         }
                     }

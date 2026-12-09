@@ -5,11 +5,18 @@ import android.util.Base64
 import android.util.Log
 import com.craft.capturespace.App
 import com.craft.capturespace.data.CloudPrefs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 /**
  * Cloud AI over the OpenAI-compatible `/chat/completions` API (Gemini, Groq, OpenRouter).
@@ -23,6 +30,8 @@ object CloudAi {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 90_000
     private const val IMAGE_READ_TIMEOUT_MS = 120_000
+    /** How long the settings screen waits for each provider when testing the connection. */
+    private const val TEST_TIMEOUT_MS = 8_000
     /**
      * Output budget for every cloud reply. 1024 tokens is enough for the complete Spanish JSON
      * notes (title, summary, details, tasks and events) so a reply is never cut mid-object.
@@ -40,19 +49,47 @@ object CloudAi {
         request(systemPrompt, userPrompt, READ_TIMEOUT_MS)
 
     /**
-     * Checks every provider independently and stores a per-provider status in [CloudPrefs].
-     * With no key it stores "Sin API cargada"; otherwise "Conectado" or "Desconectado (...)".
+     * Checks every provider at the same time and stores a per-provider status in [CloudPrefs].
+     * Each check is limited to [TEST_TIMEOUT_MS]. With no key it stores "Sin API cargada";
+     * otherwise "Conectado" or "Desconectado (...)". Returns the closing line for the screen.
      */
-    fun testAllConnections() {
-        for (p in CloudPrefs.PROVIDERS) prefs.setStatus(p, probe(p))
+    suspend fun testAllConnections(): String {
+        CloudPrefs.PROVIDERS.forEach { prefs.setStatus(it, "Probando...") }
+        prefs.lastStatus = "Probando..."
+        coroutineScope {
+            CloudPrefs.PROVIDERS.map { p ->
+                async(Dispatchers.IO) {
+                    val status = withTimeoutOrNull(TEST_TIMEOUT_MS.toLong()) { probe(p) }
+                        ?: "Desconectado (tiempo de espera agotado)"
+                    prefs.setStatus(p, status)
+                }
+            }.awaitAll()
+        }
+        val done = "Comprobación completada (" +
+            LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss")) + ")"
+        prefs.lastStatus = done
+        return done
     }
 
     private fun probe(p: CloudPrefs.Provider): String {
         if (!prefs.hasKey(p)) return "Sin API cargada"
         return try {
-            val reply = post(p, "Responde solo con la palabra OK.", "Responde solo con la palabra OK.", READ_TIMEOUT_MS)
+            // The probe uses the same POST and the same exact endpoint as a real analysis.
+            val reply = post(
+                p,
+                "Responde solo con la palabra OK.",
+                "Responde solo con la palabra OK.",
+                TEST_TIMEOUT_MS,
+                TEST_TIMEOUT_MS,
+            )
             when {
-                reply.code !in 200..299 -> "Desconectado (HTTP ${reply.code})"
+                reply.code !in 200..299 -> {
+                    // A 404 from Groq usually means a wrong base URL: show what the API answered.
+                    val detail = if (p.id == CloudPrefs.GROQ.id && reply.code == 404) {
+                        reply.body.replace(Regex("\\s+"), " ").trim().take(120)
+                    } else ""
+                    "Desconectado (HTTP ${reply.code}" + (if (detail.isNotBlank()) ": $detail" else "") + ")"
+                }
                 parseReply(reply.body).isNullOrBlank() -> "Desconectado (respuesta vacía)"
                 else -> "Conectado"
             }
@@ -123,9 +160,10 @@ object CloudAi {
         systemPrompt: String,
         userContent: Any,
         readTimeoutMs: Int,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
     ): HttpReply {
         val body = JSONObject().apply {
-            put("model", prefs.model(p))
+            put("model", prefs.model(p).trim())
             put("messages", JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", systemPrompt))
                 put(JSONObject().put("role", "user").put("content", userContent))
@@ -138,16 +176,17 @@ object CloudAi {
             put("stream", false)
         }.toString().toByteArray(Charsets.UTF_8)
 
-        val c = URL(p.endpoint).openConnection() as HttpURLConnection
+        // The endpoints in CloudPrefs are literal chat-completions URLs (no duplicated slashes).
+        val c = URL(p.endpoint.trim()).openConnection() as HttpURLConnection
         try {
             c.requestMethod = "POST"
-            c.connectTimeout = CONNECT_TIMEOUT_MS
+            c.connectTimeout = connectTimeoutMs
             c.readTimeout = readTimeoutMs
             c.doOutput = true
             c.useCaches = false
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             c.setRequestProperty("Accept", "application/json")
-            c.setRequestProperty("Authorization", "Bearer ${prefs.key(p)}")
+            c.setRequestProperty("Authorization", "Bearer ${prefs.key(p).trim()}")
             if (p.id == CloudPrefs.OPENROUTER.id) c.setRequestProperty("X-Title", "Open Essential")
             c.setFixedLengthStreamingMode(body.size)
             c.outputStream.use { it.write(body) }
