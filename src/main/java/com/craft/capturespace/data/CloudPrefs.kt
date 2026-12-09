@@ -104,7 +104,7 @@ class CloudPrefs(ctx: Context) {
             id = "openrouter",
             label = "OpenRouter",
             endpoint = "https://openrouter.ai/api/v1/chat/completions",
-            defaultModel = "google/gemini-2.5-flash:free",
+            defaultModel = "openrouter/free",
         )
 
         val PROVIDERS = listOf(GEMINI, GROQ, OPENROUTER)

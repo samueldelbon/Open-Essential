@@ -23,6 +23,10 @@ object CloudAi {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 90_000
     private const val IMAGE_READ_TIMEOUT_MS = 120_000
+    /**
+     * Output budget for every cloud reply. 1024 tokens is enough for the complete Spanish JSON
+     * notes (title, summary, details, tasks and events) so a reply is never cut mid-object.
+     */
     private const val MAX_TOKENS = 1024
     private const val JPEG_QUALITY = 85
 
@@ -127,7 +131,10 @@ object CloudAi {
                 put(JSONObject().put("role", "user").put("content", userContent))
             })
             put("temperature", 0.2)
-            put("max_tokens", MAX_TOKENS)
+            // Groq deprecated max_tokens in favour of max_completion_tokens; Gemini and OpenRouter
+            // still take max_tokens. Either way the full-reply budget is the same.
+            if (p.id == CloudPrefs.GROQ.id) put("max_completion_tokens", MAX_TOKENS)
+            else put("max_tokens", MAX_TOKENS)
             put("stream", false)
         }.toString().toByteArray(Charsets.UTF_8)
 

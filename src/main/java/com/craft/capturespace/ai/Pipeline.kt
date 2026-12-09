@@ -351,11 +351,10 @@ object Pipeline {
 
     /** The model's reply as a JSON object with at least a title or summary, or null. */
     internal fun parseNotes(text: String): JSONObject? {
-        // Cloud models sometimes wrap the object in markdown fences: drop the backticks before parsing.
-        val t = text.trim()
-            .replace(Regex("(?s)^```(?:json)?\\s*"), "")
-            .replace(Regex("(?s)\\s*```$"), "")
-            .trim()
+        // Cloud models sometimes wrap the object in markdown fences (```json ... ```) and add a
+        // sentence before or after it: drop every fence, then keep only the first { ... last }.
+        val t = text
+            .replace(Regex("(?is)```(?:json)?"), "")
         val start = t.indexOf('{'); val end = t.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         return try {
