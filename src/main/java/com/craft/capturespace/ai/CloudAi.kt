@@ -31,7 +31,7 @@ object CloudAi {
     private const val READ_TIMEOUT_MS = 90_000
     private const val IMAGE_READ_TIMEOUT_MS = 120_000
     /** How long the settings screen waits for each provider when testing the connection. */
-    private const val TEST_TIMEOUT_MS = 8_000
+    private const val TEST_TIMEOUT_MS = 15_000
     /**
      * Output budget for every cloud reply. 1024 tokens is enough for the complete Spanish JSON
      * notes (title, summary, details, tasks and events) so a reply is never cut mid-object.
