@@ -284,7 +284,7 @@ private fun AnalysisState(card: Card) {
         Status.NO_KEY, Status.OFF -> Column(Modifier.padding(bottom = 16.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(t.card).padding(14.dp)) {
             Text(if (card.status == Status.NO_KEY) "Guardado en este teléfono. Aún sin analizar: " + (card.error ?: com.craft.capturespace.ai.LocalAi.statusLine) else "El análisis automático está desactivado.", color = t.text2, fontSize = 14.sp)
             Spacer(Modifier.height(10.dp))
-            Pill("Iniciar análisis con IA", { App.instance.repo.setStatus(card.id, Status.PENDING); Pipeline.enqueue(ctx, card.id) }, enabled = com.craft.capturespace.ai.LocalAi.ready)
+            Pill("Iniciar análisis con IA", { App.instance.repo.setStatus(card.id, Status.PENDING); Pipeline.enqueue(ctx, card.id) }, enabled = com.craft.capturespace.ai.LocalAi.ready || com.craft.capturespace.ai.CloudAi.configured)
         }
     }
 }

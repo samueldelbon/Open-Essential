@@ -1,6 +1,10 @@
 package com.craft.capturespace.ai
 
 import android.graphics.Bitmap
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.util.Base64
 import android.util.Log
 import com.craft.capturespace.App
@@ -12,14 +16,20 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
- * Cloud AI over the OpenAI-compatible `/chat/completions` API (Gemini, Groq, OpenRouter).
+ * Cloud AI over the OpenAI-compatible `/chat/completions` API (Gemini, Groq, OpenRouter), plus
+ * Groq's Whisper transcription endpoint for recordings.
  *
  * Every call tries the preferred provider first and then the other configured providers.
  * Any failure (HTTP error, timeout, no network, malformed reply) returns null, so the caller
@@ -30,8 +40,13 @@ object CloudAi {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 90_000
     private const val IMAGE_READ_TIMEOUT_MS = 120_000
+    private const val TRANSCRIBE_READ_TIMEOUT_MS = 180_000
     /** How long the settings screen waits for each provider when testing the connection. */
     private const val TEST_TIMEOUT_MS = 15_000
+    private const val GROQ_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+    private const val GROQ_TRANSCRIPTION_MODEL = "whisper-large-v3-turbo"
+    /** Audio container extensions Groq's transcription endpoint accepts directly. */
+    private val GROQ_AUDIO_EXTENSIONS = setOf("flac", "mp3", "mp4", "mpeg", "mpga", "m4a", "ogg", "wav", "webm")
     /**
      * Output budget for every cloud reply. 1024 tokens is enough for the complete Spanish JSON
      * notes (title, summary, details, tasks and events) so a reply is never cut mid-object.
@@ -44,9 +59,72 @@ object CloudAi {
     /** True when at least one provider has an API key and the cloud is not set to local only. */
     val configured: Boolean get() = prefs.candidates().isNotEmpty()
 
+    /**
+     * True when recordings should be transcribed by Groq instead of the on-device speech model.
+     * The person must have pasted a Groq key and not chosen "Solo Local".
+     */
+    val canTranscribe: Boolean
+        get() = prefs.provider != CloudPrefs.LOCAL && prefs.hasKey(CloudPrefs.GROQ)
+
     /** Text in, text out, or null when every provider fails (or none is configured). */
     fun summariseText(systemPrompt: String, userPrompt: String): String? =
         request(systemPrompt, userPrompt, READ_TIMEOUT_MS)
+
+    /**
+     * Speech to text through Groq's Whisper endpoint. Returns null when there is no Groq key or
+     * the request fails; the caller decides whether to use the local speech model as a fallback.
+     * [language] is a whisper code ("es", "en"...) or "auto".
+     */
+    fun transcribeAudio(path: String, language: String = "es"): LocalAi.Transcript? {
+        if (!canTranscribe) return null
+        val source = File(path)
+        if (!source.isFile || source.length() == 0L) {
+            prefs.lastStatus = "Error Groq: el archivo de audio no existe o está vacío"
+            return null
+        }
+        var temporary: File? = null
+        return try {
+            // Android records AAC ADTS (.aac), which Groq doesn't list; shared audio is often
+            // stored with a generic extension. Remux AAC into an MP4 container (same compressed
+            // audio, no local AI model), or decode other formats to 16 kHz mono WAV.
+            val upload = if (source.extension.lowercase(Locale.ROOT) in GROQ_AUDIO_EXTENSIONS) {
+                source
+            } else {
+                (remuxToM4a(source) ?: toWav(source))?.also { temporary = it } ?: run {
+                    prefs.lastStatus = "Error Groq: no se pudo preparar el audio"
+                    return null
+                }
+            }
+            val reply = postTranscription(upload, language)
+            if (reply.code !in 200..299) {
+                val detail = reply.body.replace(Regex("\\s+"), " ").trim().take(160)
+                prefs.lastStatus = "Error Groq HTTP ${reply.code}" + (if (detail.isNotBlank()) ": $detail" else "")
+                Log.w(TAG, "groq transcription HTTP ${reply.code}")
+                return null
+            }
+            val text = try {
+                JSONObject(reply.body).optString("text").trim()
+            } catch (_: Exception) {
+                ""
+            }
+            if (text.isBlank()) {
+                prefs.lastStatus = "Error Groq: respuesta vacía"
+                return null
+            }
+            prefs.lastStatus = "OK (Groq · transcripción)"
+            LocalAi.Transcript(language, text)
+        } catch (e: OutOfMemoryError) {
+            prefs.lastStatus = "Error Groq: falta de memoria para preparar el audio"
+            Log.w(TAG, "groq transcription: out of memory")
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "groq transcription unavailable: ${e.javaClass.simpleName}")
+            prefs.lastStatus = "Error Groq: ${errorBrief(e)}"
+            null
+        } finally {
+            temporary?.delete()
+        }
+    }
 
     /**
      * Checks every provider at the same time and stores a per-provider status in [CloudPrefs].
@@ -198,6 +276,137 @@ object CloudAi {
         } finally {
             c.disconnect()
         }
+    }
+
+    /** POSTs one audio file as multipart/form-data to Groq's Whisper endpoint. */
+    private fun postTranscription(file: File, language: String): HttpReply {
+        val boundary = "----OpenEssential" + System.nanoTime().toString(16)
+        val modelPart = fieldBytes(boundary, "model", GROQ_TRANSCRIPTION_MODEL)
+        val languagePart = fieldBytes(boundary, "language", language)
+        val fileHeader = ("--$boundary\r\n" +
+            "Content-Disposition: form-data; name=\"file\"; filename=\"${file.name}\"\r\n" +
+            "Content-Type: ${audioMime(file.name)}\r\n\r\n").toByteArray(Charsets.UTF_8)
+        val tail = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val length = modelPart.size.toLong() + languagePart.size + fileHeader.size + file.length() + tail.size
+
+        val c = URL(GROQ_TRANSCRIPTION_URL).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.connectTimeout = CONNECT_TIMEOUT_MS
+            c.readTimeout = TRANSCRIBE_READ_TIMEOUT_MS
+            c.doOutput = true
+            c.useCaches = false
+            c.setRequestProperty("Authorization", "Bearer ${prefs.key(CloudPrefs.GROQ).trim()}")
+            c.setRequestProperty("Accept", "application/json")
+            c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            c.setFixedLengthStreamingMode(length)
+            c.outputStream.buffered().use { out ->
+                out.write(modelPart)
+                out.write(languagePart)
+                out.write(fileHeader)
+                file.inputStream().use { it.copyTo(out) }
+                out.write(tail)
+            }
+
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            return HttpReply(code, text)
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun fieldBytes(boundary: String, name: String, value: String): ByteArray =
+        ("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n")
+            .toByteArray(Charsets.UTF_8)
+
+    /** Puts an AAC audio track into an MP4 container without re-encoding it. Null when not AAC. */
+    private fun remuxToM4a(source: File): File? {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var started = false
+        var out: File? = null
+        try {
+            extractor.setDataSource(source.path)
+            val track = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_AAC
+            } ?: return null
+            val format = extractor.getTrackFormat(track)
+            extractor.selectTrack(track)
+            out = File.createTempFile("groq-", ".m4a", App.instance.cacheDir)
+            muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outTrack = muxer.addTrack(format)
+            muxer.start()
+            started = true
+            val buffer = ByteBuffer.allocateDirect(1 shl 20)
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                val flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                info.set(0, size, extractor.sampleTime.coerceAtLeast(0L), flags)
+                muxer.writeSampleData(outTrack, buffer, info)
+                extractor.advance()
+            }
+            return out
+        } catch (_: Exception) {
+            out?.delete()
+            return null
+        } finally {
+            if (started) try { muxer?.stop() } catch (_: Exception) {}
+            try { muxer?.release() } catch (_: Exception) {}
+            extractor.release()
+        }
+    }
+
+    /** Converts any audio Android can decode to a 16 kHz mono 16-bit WAV file for Groq. */
+    private fun toWav(source: File): File? {
+        val pcm = AudioDecode.to16kMono(source.path)
+        if (pcm.isEmpty()) return null
+        val out = File.createTempFile("groq-", ".wav", App.instance.cacheDir)
+        try {
+            BufferedOutputStream(FileOutputStream(out)).use { o ->
+                val dataBytes = pcm.size * 2
+                fun le16(v: Int) {
+                    o.write(v and 0xFF)
+                    o.write((v ushr 8) and 0xFF)
+                }
+                fun le32(v: Int) {
+                    le16(v and 0xFFFF)
+                    le16((v ushr 16) and 0xFFFF)
+                }
+                o.write("RIFF".toByteArray(Charsets.US_ASCII)); le32(36 + dataBytes)
+                o.write("WAVE".toByteArray(Charsets.US_ASCII))
+                o.write("fmt ".toByteArray(Charsets.US_ASCII)); le32(16)
+                le16(1) // PCM
+                le16(1) // mono
+                le32(AudioDecode.RATE)
+                le32(AudioDecode.RATE * 2)
+                le16(2) // block align
+                le16(16) // bits per sample
+                o.write("data".toByteArray(Charsets.US_ASCII)); le32(dataBytes)
+                for (s in pcm) le16((s.coerceIn(-1f, 1f) * 32767f).toInt())
+            }
+            return out
+        } catch (e: Throwable) {
+            out.delete()
+            throw e
+        }
+    }
+
+    private fun audioMime(name: String): String = when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+        "wav" -> "audio/wav"
+        "mp3", "mpeg", "mpga" -> "audio/mpeg"
+        "mp4", "m4a" -> "audio/mp4"
+        "ogg" -> "audio/ogg"
+        "flac" -> "audio/flac"
+        "webm" -> "audio/webm"
+        else -> "application/octet-stream"
     }
 
     /** A short human-readable reason for a failed round-trip. */

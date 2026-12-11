@@ -103,7 +103,7 @@ object Pipeline {
     suspend fun resumePending(ctx: Context) {
         val repo = App.instance.repo
         repo.cardsWithStatus(Status.PENDING, Status.PROCESSING, Status.UPDATING, Status.OFFLINE).forEach { process(ctx, it.id) }
-        if (LocalAi.ready || CloudAi.configured) repo.cardsWithStatus(Status.NO_KEY).forEach { process(ctx, it.id) }
+        if (LocalAi.ready || CloudAi.configured || CloudAi.canTranscribe) repo.cardsWithStatus(Status.NO_KEY).forEach { process(ctx, it.id) }
     }
 
     fun process(ctx: Context, id: Long) {
@@ -127,7 +127,7 @@ object Pipeline {
         // A card with notes is updated in place: its old notes stay until the new ones are saved.
         val updating = card.status == Status.UPDATING
         // Waits as "Not analysed" (with the reason) until the engine and its models are on the phone.
-        if (!LocalAi.ready && !CloudAi.configured) {
+        if (!LocalAi.ready && !CloudAi.configured && !CloudAi.canTranscribe) {
             if (updating) repo.setStatus(id, Status.DONE, "Couldn't update: " + LocalAi.statusLine)
             else repo.setStatus(id, Status.NO_KEY, LocalAi.statusLine)
             return
@@ -159,7 +159,7 @@ object Pipeline {
                     // A voice note held down on the capture screen: transcribed first (Whisper frees
                     // its memory afterwards), then given to the picture model as the person's words.
                     val spoken = card.audio?.let { File(it) }?.takeIf { it.exists() && card.audioMs >= Limits.MIN_AUDIO_MS }?.let { a ->
-                        LocalAi.transcribeAudio(ctx, a.path, whisperLanguage()).takeIf { it.text.isNotBlank() }
+                        transcribe(ctx, a.path).takeIf { it.text.isNotBlank() }
                     }
                     transcript = spoken
                     val (rgb, w, h) = loadRgb(path, if (detail) ImagePolicy.DETAIL_SIDE else ImagePolicy.DEFAULT_SIDE)
@@ -176,7 +176,7 @@ object Pipeline {
                     // On-device speech check (original's rule); a file that can't be checked goes on.
                     val speech = SpeechCheck.check(f.path)
                     if (speech != null && !speech.speech) throw AiException("No voice detected")
-                    val t = LocalAi.transcribeAudio(ctx, f.path, whisperLanguage())
+                    val t = transcribe(ctx, f.path)
                     if (t.text.isBlank()) throw AiException("No speech was recognised in this recording.")
                     transcript = t
                     val p = voicePrompt(card, t.text);
@@ -348,6 +348,22 @@ object Pipeline {
 
     /** The app works in Spanish: speech is recognised as Spanish. */
     private fun whisperLanguage(): String = "es"
+
+    /**
+     * Speech to text: Groq's Whisper endpoint when its API key is configured, otherwise the
+     * on-device speech model. With a Groq key the local model is never required, so a phone
+     * without the speech model can still analyse recordings.
+     */
+    private fun transcribe(ctx: Context, path: String): LocalAi.Transcript {
+        if (CloudAi.canTranscribe) {
+            return CloudAi.transcribeAudio(path, whisperLanguage())
+                ?: throw AiException(
+                    "No se pudo transcribir la grabación con Groq. Revisa la conexión y la API key en Ajustes.",
+                    offline = true,
+                )
+        }
+        return LocalAi.transcribeAudio(ctx, path, whisperLanguage())
+    }
 
     /** The model's reply as a JSON object with at least a title or summary, or null. */
     internal fun parseNotes(text: String): JSONObject? {
