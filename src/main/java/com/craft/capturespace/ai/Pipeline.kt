@@ -236,7 +236,7 @@ object Pipeline {
                 o = parseNotes(raw)
             }
             if (o == null) {
-                o = JSONObject().put("title", "").put("summary", raw.take(4000)).put("format_note", "format not recognised")
+                o = salvageNotes(raw)
             }
             transcript?.let { o.put("transcript", it.text); if (o.optString("language").isBlank()) o.put("language", it.language) }
             // A newer rename or edit came in while this ran: its run replaces this result.
@@ -276,7 +276,11 @@ object Pipeline {
 
     /** The same notes rules plus an explicit, machine-friendly JSON-only reply for cloud models. */
     private fun cloudSystemPrompt(): String =
-        systemPrompt() + "\nResponde únicamente con un objeto JSON válido, sin bloques de código markdown ni texto antes o después."
+        systemPrompt() + "\nResponde únicamente con un objeto JSON válido, sin bloques de código markdown ni texto antes o después." +
+            "\nEsquema completo (incluye todas las claves; usa \"\" o [] cuando no haya dato): " +
+            """{"title":"","summary":"","details":[{"label":"","value":""}],"keyPoints":[],"tags":[],"tasks":[{"title":"","due":""}],"reminders":[{"title":"","due":""}],"events":[{"title":"","start":"","end":"","all_day":false,"location":""}],"action_items":[],"transcript":"","topics":[],"key_moments":[]}""" +
+            "\nSi el contenido pide algo (por ejemplo \"mañana trabajar en X\" o \"pon una alarma a las 10\"), " +
+            "incluye esa tarea pendiente en \"tasks\" (o en \"reminders\" si tiene hora) con la fecha y hora en formato ISO."
 
     /**
      * Text analysis: the selected cloud provider first when one is configured, then the on-device
@@ -291,7 +295,7 @@ object Pipeline {
         json: Boolean = true,
     ): String {
         if (CloudAi.configured) {
-            val cloud = CloudAi.summariseText(if (json) cloudSystemPrompt() else systemPrompt(), prompt)
+            val cloud = CloudAi.summariseText(if (json) cloudSystemPrompt() else systemPrompt(), prompt, json)
             if (!cloud.isNullOrBlank()) return cloud.trim()
         }
         return LocalAi.summariseText(ctx, systemPrompt(), prompt, maxTokens, sampling, grammar)
@@ -333,7 +337,7 @@ object Pipeline {
         for (i in pick) {
             check()
             if (android.os.SystemClock.elapsedRealtime() - t0 > DIGEST_BUDGET_MS) break
-            val s = summarise(ctx, "Resume esta parte de un documento más largo en 2-4 frases factuales. Conserva nombres, fechas, números y decisiones; no añadas nada. Escribe en español.\n\"\"\"\n${parts[i]}\n\"\"\"", 180)
+            val s = summarise(ctx, "Resume esta parte de un documento más largo en 2-4 frases factuales. Conserva nombres, fechas, números y decisiones; no añadas nada. Escribe en español.\n\"\"\"\n${parts[i]}\n\"\"\"", 180, json = false)
             sb.append("Parte ${i + 2} de ${parts.size + 1}: ").append(NotesCleaner.text(s).take(600)).append('\n')
             read++
         }
@@ -365,17 +369,136 @@ object Pipeline {
         return LocalAi.transcribeAudio(ctx, path, whisperLanguage())
     }
 
-    /** The model's reply as a JSON object with at least a title or summary, or null. */
+    /** The model's reply as a JSON object with meaningful notes, or null. */
     internal fun parseNotes(text: String): JSONObject? {
         // Cloud models sometimes wrap the object in markdown fences (```json ... ```) and add a
-        // sentence before or after it: drop every fence, then keep only the first { ... last }.
-        val t = text
-            .replace(Regex("(?is)```(?:json)?"), "")
-        val start = t.indexOf('{'); val end = t.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return try {
-            JSONObject(t.substring(start, end + 1)).takeIf { it.optString("title").isNotBlank() || it.optString("summary").isNotBlank() }
-        } catch (_: Exception) { null }
+        // sentence before or after it: drop every fence, then keep from the first { onwards.
+        val t = text.replace(Regex("(?is)```(?:json)?"), "")
+        val start = t.indexOf('{')
+        if (start < 0) return null
+        val candidate = t.substring(start)
+        // A complete object: keep only through its last closing brace.
+        val end = candidate.lastIndexOf('}')
+        if (end > start) parseNotesObject(candidate.substring(0, end + 1))?.let { return it }
+        // A cloud reply can be cut off by the token limit ("...","summary":"text without the
+        // closing quote or brace"). Repair it before parsing so the raw JSON never becomes the
+        // title or summary.
+        val repaired = repairTruncatedJson(candidate) ?: return null
+        return parseNotesObject(repaired)
+    }
+
+    private fun parseNotesObject(json: String): JSONObject? = try {
+        JSONObject(json).takeIf { hasNotes(it) }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Last resort for a reply that isn't JSON at all: keep its readable text as the summary, and
+     * pull a title/summary out of a broken JSON object by hand. The raw JSON is never shown as a
+     * title (or copied wholesale into the summary).
+     */
+    private fun salvageNotes(raw: String): JSONObject {
+        val text = raw.replace(Regex("(?is)```(?:json)?"), "").trim()
+        fun field(key: String): String {
+            val m = Regex("""\"$key\"\s*:\s*\"((?:\\.|[^\"\\])*)""").find(text) ?: return ""
+            val value = m.groupValues[1]
+            return try {
+                JSONObject("""{"v":"$value"}""").optString("v")
+            } catch (_: Exception) {
+                value
+            }
+        }
+        val looksJson = text.startsWith("{")
+        val title = field("title").trim()
+        val summary = field("summary").trim().ifBlank { if (looksJson) "" else text.take(4000) }
+        return JSONObject()
+            .put("title", title.take(120))
+            .put("summary", summary)
+            .put("format_note", "format not recognised")
+    }
+
+    /** A parsed object is useful when it says something, even without a title or summary. */
+    private fun hasNotes(o: JSONObject): Boolean {
+        if (o.optString("title").isNotBlank() || o.optString("summary").isNotBlank()) return true
+        if (o.optString("transcript").isNotBlank()) return true
+        return listOf(
+            "details", "tasks", "reminders", "events", "highlights", "keyPoints", "key_points",
+            "key_moments", "topics", "action_items", "actionItems",
+        ).any { (o.optJSONArray(it)?.length() ?: 0) > 0 }
+    }
+
+    /**
+     * Closes the quotes, arrays and objects a token-limited reply left open. Complete replies are
+     * returned unchanged. When a dangling key or separator makes the first repair invalid, the
+     * last incomplete item is dropped and the same repair is tried again.
+     */
+    internal fun repairTruncatedJson(input: String): String? {
+        val start = input.indexOf('{')
+        if (start < 0) return null
+        var attempt = closeOpenJson(input.substring(start).trim())
+        repeat(8) {
+            if (isJsonObject(attempt)) return attempt
+            val comma = lastCommaOutsideString(attempt) ?: return null
+            attempt = closeOpenJson(attempt.substring(0, comma))
+        }
+        return attempt.takeIf { isJsonObject(it) }
+    }
+
+    private fun isJsonObject(s: String): Boolean =
+        s.trimStart().startsWith("{") && runCatching { JSONObject(s); true }.getOrDefault(false)
+
+    private fun closeOpenJson(raw: String): String {
+        val stack = ArrayList<Char>()
+        var inString = false
+        var escaped = false
+        for (c in raw) {
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> inString = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inString = true
+                    '{', '[' -> stack += c
+                    '}', ']' -> if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+                }
+            }
+        }
+        val sb = StringBuilder(raw)
+        if (inString) {
+            if (escaped) sb.append('\\')
+            sb.append('"')
+        }
+        while (sb.isNotEmpty() && sb.last().isWhitespace()) sb.deleteCharAt(sb.lastIndex)
+        while (sb.isNotEmpty() && sb.last() == ',') sb.deleteCharAt(sb.lastIndex)
+        if (sb.isNotEmpty() && sb.last() == ':') sb.append("\"\"")
+        while (stack.isNotEmpty()) sb.append(if (stack.removeAt(stack.lastIndex) == '{') '}' else ']')
+        return sb.toString()
+    }
+
+    private fun lastCommaOutsideString(s: String): Int? {
+        var inString = false
+        var escaped = false
+        var last = -1
+        for (i in s.indices) {
+            val c = s[i]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> inString = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inString = true
+                    ',' -> last = i
+                }
+            }
+        }
+        return last.takeIf { it >= 0 }
     }
 
     private fun save(ctx: Context, card: Card, o: JSONObject) {
@@ -453,7 +576,7 @@ object Pipeline {
         // Short and to the point: long values are cut at a word, and at most 10 rows are kept.
         details.replaceAll { d -> if (d.value.length <= 90) d else d.copy(value = d.value.take(90).substringBeforeLast(' ').trimEnd(',', ';') + "…") }
         while (details.size > 10) details.removeAt(details.lastIndex)
-        val actions = NotesCleaner.lines(o.optJSONArray("action_items").strings())
+        val actions = NotesCleaner.lines(o.arrayOf("action_items", "actionItems").strings())
         val v = ContentValues().apply {
             // A title the person typed is theirs: a later analysis never replaces it.
             // A public page's own title is a fact ("Me at the zoo"); the model tends to shorten it ("Zoo").
@@ -478,15 +601,19 @@ object Pipeline {
             val postText = link?.takeIf { it.ok && it.site in setOf("X", "Threads", "Instagram", "Facebook") }?.description
                 ?.takeIf { it.length >= 3 }?.let { if (it.length <= 240) it else it.take(240).substringBeforeLast(' ') + "…" }
             put("summary", postText ?: if (narrates && link?.ok == true) (link.description?.take(240) ?: link.title ?: said) else said)
-            put("tags", Json.strings(NotesCleaner.lines(o.optJSONArray("tags").strings(), dropFiller = false).take(6)))
+            put("tags", Json.strings(NotesCleaner.lines(o.arrayOf("tags").strings(), dropFiller = false).take(6)))
             put("details", Json.details(details))
             put("actions", Json.strings(actions))
             if (card.type == TYPE_VOICE) {
                 put("transcript", o.optString("transcript").trim())
-                put("topics", Json.strings(NotesCleaner.lines(o.optJSONArray("topics").strings(), dropFiller = false)))
-                put("key_moments", Json.strings(NotesCleaner.lines(o.optJSONArray("key_moments").strings())))
+                put("topics", Json.strings(NotesCleaner.lines(o.arrayOf("topics").strings(), dropFiller = false)))
+                put("key_moments", Json.strings(NotesCleaner.lines(
+                    o.arrayOf("key_moments", "keyPoints", "key_points", "highlights").strings()
+                )))
             } else {
-                put("key_moments", Json.strings(NotesCleaner.lines(o.optJSONArray("highlights").strings())))
+                put("key_moments", Json.strings(NotesCleaner.lines(
+                    o.arrayOf("highlights", "keyPoints", "key_points").strings()
+                )))
             }
             put("status", Status.DONE)
             putNull("error")
@@ -497,13 +624,17 @@ object Pipeline {
         // and no reminder is set until the person taps to add one. Model output is never an instruction.
         repo.deleteItemsForCard(card.id)
         val zone = ZoneId.systemDefault()
-        val check = DateCheck.forCard(card, o.optString("transcript"), zone)
+        val transcript = o.optString("transcript")
+        val check = DateCheck.forCard(card, transcript, zone)
         val seen = HashSet<String>()
-        o.optJSONArray("tasks").objects().forEach { t ->
-            val title = NotesCleaner.text(t.optString("title"))
-            if (title.isEmpty() || NotesCleaner.isFiller(title) || !seen.add("task:" + title.lowercase(Locale.ROOT))) return@forEach
-            val due = check.task(t.optString("due"))
-            repo.addItem("task", title, due?.first, null, due?.second ?: false, cardId = card.id, suggested = true)
+        // "reminders" is the cloud schema's name for a task with a time; accept both spellings.
+        listOfNotNull(o.optJSONArray("tasks"), o.optJSONArray("reminders")).forEach { list ->
+            list.objects().forEach { t ->
+                val title = NotesCleaner.text(t.optString("title"))
+                if (title.isEmpty() || NotesCleaner.isFiller(title) || !seen.add("task:" + title.lowercase(Locale.ROOT))) return@forEach
+                val due = check.task(t.optString("due").ifBlank { t.optString("start") })
+                repo.addItem("task", title, due?.first, null, due?.second ?: false, cardId = card.id, suggested = true)
+            }
         }
         o.optJSONArray("events").objects().forEach { e ->
             val title = NotesCleaner.text(e.optString("title"))
@@ -513,6 +644,19 @@ object Pipeline {
             val allDay = start?.second ?: false
             val endMs = end?.first?.takeIf { s -> start == null || s > start.first }
             repo.addItem("event", title, start?.first, endMs, allDay, e.optString("location").trim(), card.id, suggested = true)
+        }
+        // A voice note often says the task out loud ("mañana trabajar en X", "pon una alarma a
+        // las 10"). A small or cut-off model reply can miss it, so the transcript is also read by
+        // code and any explicit request becomes the same kind of pending suggestion.
+        if (card.type == TYPE_VOICE) {
+            val text = listOf(card.note, transcript, card.transcript)
+                .filter { it.isNotBlank() }.distinct().joinToString("\n")
+            val whenMade = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(card.created), zone)
+            TaskFinder.find(text, whenMade).forEach { t ->
+                if (NotesCleaner.isFiller(t.title) || !seen.add("task:" + t.title.lowercase(Locale.ROOT))) return@forEach
+                val due = parseWhen(t.due, zone)
+                repo.addItem("task", t.title, due?.first, null, due?.second ?: false, cardId = card.id, suggested = true)
+            }
         }
 
         repo.card(card.id)?.let { Notifications.ready(ctx, it) }
@@ -693,7 +837,7 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
 - "tags": hasta 4 categorías de una palabra que encajen con este contenido.
 - "details": los datos clave como {"label": ..., "value": ...}: una etiqueta de una palabra y un valor breve de unas pocas palabras (fecha, hora, lugar, precio, personas, objetos, teléfono, enlace, código). Como máximo 8 filas, un dato por fila; ninguna fila cuando el contenido no dé el valor.
 - "action_items": solo cosas que el propio contenido pida hacer a alguien (una fecha límite, un recordatorio, una petición, una reserva). Si no pide nada, [].
-- "tasks": las mismas acciones como {"title": ..., "due": "yyyy-MM-ddTHH:mm" o "yyyy-MM-dd" o ""}; la fecha límite solo si el contenido la da.
+- "tasks": las mismas acciones como {"title": ..., "due": "yyyy-MM-ddTHH:mm" o "yyyy-MM-dd" o ""}; la fecha límite solo si el contenido la da. Una frase como "mañana trabajar en X" o "pon una alarma a las 10" debe aparecer aquí como tarea pendiente con su fecha u hora.
 - "events": acontecimientos programados como {"title", "start", "end", "all_day", "location"}; solo cuando el contenido dé la fecha.
 - "places": lugares nombrados en el contenido.
 - "language": el idioma del contenido.
@@ -930,6 +1074,9 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
         }
         return Triple(out, w, h)
     }
+
+    private fun JSONObject.arrayOf(vararg keys: String): JSONArray? =
+        keys.firstNotNullOfOrNull { optJSONArray(it) }
 
     private fun JSONArray?.strings(): List<String> =
         if (this == null) emptyList() else (0 until length()).mapNotNull { optString(it).trim().takeIf { s -> s.isNotEmpty() } }

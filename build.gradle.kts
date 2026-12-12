@@ -103,4 +103,6 @@ dependencies {
     // PDF text extraction (Apache License 2.0); scanned pages go through the picture path instead.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for local unit tests: the Android SDK jar only carries stubs.
+    testImplementation("org.json:json:20240303")
 }

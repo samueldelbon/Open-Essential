@@ -53,7 +53,7 @@ fun DetailScreen(nav: Nav, id: Long) {
     var voiceTab by remember { mutableIntStateOf(0) }
     var sharing by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().background(t.bg).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(t.bg).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             // As in the original: back, the capture's title in the middle, and a ⋯ menu.
             IconButton(Ico.Back, { nav.pop() }, description = "Atrás")

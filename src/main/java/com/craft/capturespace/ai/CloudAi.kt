@@ -48,10 +48,11 @@ object CloudAi {
     /** Audio container extensions Groq's transcription endpoint accepts directly. */
     private val GROQ_AUDIO_EXTENSIONS = setOf("flac", "mp3", "mp4", "mpeg", "mpga", "m4a", "ogg", "wav", "webm")
     /**
-     * Output budget for every cloud reply. 1024 tokens is enough for the complete Spanish JSON
-     * notes (title, summary, details, tasks and events) so a reply is never cut mid-object.
+     * Output budget for every cloud reply. Voice transcripts can be long and the complete Spanish
+     * JSON notes (title, summary, details, key points, tasks/reminders and events) need more room:
+     * 2048 tokens keeps a reply from being cut mid-object.
      */
-    private const val MAX_TOKENS = 1024
+    private const val MAX_TOKENS = 2048
     private const val JPEG_QUALITY = 85
 
     private val prefs: CloudPrefs get() = App.instance.cloud
@@ -67,8 +68,8 @@ object CloudAi {
         get() = prefs.provider != CloudPrefs.LOCAL && prefs.hasKey(CloudPrefs.GROQ)
 
     /** Text in, text out, or null when every provider fails (or none is configured). */
-    fun summariseText(systemPrompt: String, userPrompt: String): String? =
-        request(systemPrompt, userPrompt, READ_TIMEOUT_MS)
+    fun summariseText(systemPrompt: String, userPrompt: String, json: Boolean = true): String? =
+        request(systemPrompt, userPrompt, READ_TIMEOUT_MS, json = json)
 
     /**
      * Speech to text through Groq's Whisper endpoint. Returns null when there is no Groq key or
@@ -189,13 +190,18 @@ object CloudAi {
         val content = JSONArray()
             .put(JSONObject().put("type", "text").put("text", userPrompt))
             .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", url)))
-        return request(systemPrompt, content, IMAGE_READ_TIMEOUT_MS)
+        return request(systemPrompt, content, IMAGE_READ_TIMEOUT_MS, json = false)
     }
 
-    private fun request(systemPrompt: String, userContent: Any, readTimeoutMs: Int): String? {
+    private fun request(
+        systemPrompt: String,
+        userContent: Any,
+        readTimeoutMs: Int,
+        json: Boolean = false,
+    ): String? {
         for (p in prefs.candidates()) {
             val out = try {
-                call(p, systemPrompt, userContent, readTimeoutMs)
+                call(p, systemPrompt, userContent, readTimeoutMs, json)
             } catch (e: Exception) {
                 Log.w(TAG, "${p.id} unavailable: ${e.javaClass.simpleName}")
                 prefs.lastStatus = "Error ${p.label}: ${e.javaClass.simpleName}" +
@@ -215,8 +221,9 @@ object CloudAi {
         systemPrompt: String,
         userContent: Any,
         readTimeoutMs: Int,
+        json: Boolean,
     ): String? {
-        val reply = post(p, systemPrompt, userContent, readTimeoutMs)
+        val reply = post(p, systemPrompt, userContent, readTimeoutMs, json = json)
         if (reply.code !in 200..299) {
             val detail = reply.body.replace(Regex("\\s+"), " ").trim().take(160)
             prefs.lastStatus = "Error ${p.label} HTTP ${reply.code}" + (if (detail.isNotBlank()) ": $detail" else "")
@@ -239,6 +246,7 @@ object CloudAi {
         userContent: Any,
         readTimeoutMs: Int,
         connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        json: Boolean = false,
     ): HttpReply {
         val body = JSONObject().apply {
             put("model", prefs.model(p).trim())
@@ -251,6 +259,9 @@ object CloudAi {
             // still take max_tokens. Either way the full-reply budget is the same.
             if (p.id == CloudPrefs.GROQ.id) put("max_completion_tokens", MAX_TOKENS)
             else put("max_tokens", MAX_TOKENS)
+            // The notes pipeline needs one JSON object. Asking the provider to enforce it (in
+            // addition to the prompt's schema) stops markdown fences and prose before/after it.
+            if (json) put("response_format", JSONObject().put("type", "json_object"))
             put("stream", false)
         }.toString().toByteArray(Charsets.UTF_8)
 
