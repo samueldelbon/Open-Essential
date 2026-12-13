@@ -275,12 +275,27 @@ object Pipeline {
     }
 
     /** The same notes rules plus an explicit, machine-friendly JSON-only reply for cloud models. */
-    private fun cloudSystemPrompt(): String =
+    private fun cloudSystemPrompt(suggestions: Boolean = true): String =
         systemPrompt() + "\nResponde únicamente con un objeto JSON válido, sin bloques de código markdown ni texto antes o después." +
             "\nEsquema completo (incluye todas las claves; usa \"\" o [] cuando no haya dato): " +
             """{"title":"","summary":"","details":[{"label":"","value":""}],"keyPoints":[],"tags":[],"tasks":[{"title":"","due":""}],"reminders":[{"title":"","due":""}],"events":[{"title":"","start":"","end":"","all_day":false,"location":""}],"action_items":[],"transcript":"","topics":[],"key_moments":[]}""" +
-            "\nSi el contenido pide algo (por ejemplo \"mañana trabajar en X\" o \"pon una alarma a las 10\"), " +
-            "incluye esa tarea pendiente en \"tasks\" (o en \"reminders\" si tiene hora) con la fecha y hora en formato ISO."
+            (if (suggestions) "\n" + cloudSuggestionsRules() else "")
+
+    /**
+     * The tasks/reminders/events rules, shared by the cloud text and picture prompts, so a chat, a
+     * photographed timetable and a screenshot of a shift roster all produce the same suggestions.
+     * Dates are ISO, worked out from the current date and time the prompt gives.
+     */
+    private fun cloudSuggestionsRules(): String =
+        "Sugerencias con fecha y hora en formato ISO (\"yyyy-MM-dd\" o \"yyyy-MM-ddTHH:mm\"), calculadas " +
+            "a partir de la fecha y hora actuales del teléfono:\n" +
+            "- \"tasks\": una entrada {\"title\", \"due\"} por cada cosa pendiente que el contenido pida hacer " +
+            "(una fecha límite, un trabajo, una compra, una gestión); si el contenido no da fecha ni hora, \"due\" va vacío.\n" +
+            "- \"reminders\": lo mismo para lo que tenga una hora concreta (una alarma, una cita, \"a las 10\").\n" +
+            "- \"events\": acontecimientos programados como {\"title\", \"start\", \"end\", \"all_day\", \"location\"}. " +
+            "En una foto de un horario, un turno o un calendario, incluye cada turno, cita o clase como un evento con su fecha: " +
+            "por ejemplo, \"el domingo 10 a 18\" → start con la fecha ISO del próximo domingo a las 10:00 y end ese mismo día a las 18:00.\n" +
+            "No inventes tareas, recordatorios ni fechas que el contenido no diga: si no hay ninguno, deja las listas vacías."
 
     /**
      * Text analysis: the selected cloud provider first when one is configured, then the on-device
@@ -311,7 +326,15 @@ object Pipeline {
         grammar: String? = null,
     ): String {
         if (CloudAi.configured) {
-            val cloud = CloudAi.analyseImage(cloudSystemPrompt(), prompt, rgb, w, h)
+            // The picture prompt carries the same task/reminder/event rules as the text one: a
+            // photographed timetable or a shift roster then produces suggestions, not just prose.
+            val cloud = CloudAi.analyseImage(
+                cloudSystemPrompt(suggestions = false),
+                prompt + "\n" + cloudSuggestionsRules(),
+                rgb,
+                w,
+                h,
+            )
             if (!cloud.isNullOrBlank()) return cloud.trim()
         }
         return LocalAi.analyseImage(ctx, systemPrompt(), prompt, rgb, w, h, NotesGrammar.MAX_TOKENS, grammar = grammar)
@@ -627,6 +650,16 @@ object Pipeline {
         val transcript = o.optString("transcript")
         val check = DateCheck.forCard(card, transcript, zone)
         val seen = HashSet<String>()
+        val whenMade = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(card.created), zone)
+        // A task found by code is stored exactly like the model's own: once, as a suggestion.
+        val addFound = { found: List<TaskFinder.Pending> ->
+            found.forEach { t ->
+                if (!NotesCleaner.isFiller(t.title) && seen.add("task:" + t.title.lowercase(Locale.ROOT))) {
+                    val due = parseWhen(t.due, zone)
+                    repo.addItem("task", t.title, due?.first, null, due?.second ?: false, cardId = card.id, suggested = true)
+                }
+            }
+        }
         // "reminders" is the cloud schema's name for a task with a time; accept both spellings.
         listOfNotNull(o.optJSONArray("tasks"), o.optJSONArray("reminders")).forEach { list ->
             list.objects().forEach { t ->
@@ -651,15 +684,43 @@ object Pipeline {
         if (card.type == TYPE_VOICE) {
             val text = listOf(card.note, transcript, card.transcript)
                 .filter { it.isNotBlank() }.distinct().joinToString("\n")
-            val whenMade = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(card.created), zone)
-            TaskFinder.find(text, whenMade).forEach { t ->
-                if (NotesCleaner.isFiller(t.title) || !seen.add("task:" + t.title.lowercase(Locale.ROOT))) return@forEach
-                val due = parseWhen(t.due, zone)
-                repo.addItem("task", t.title, due?.first, null, due?.second ?: false, cardId = card.id, suggested = true)
-            }
+            addFound(TaskFinder.find(text, whenMade))
+        }
+        // A timetable or shift-roster picture ("el domingo 10 a 18") can come back from the picture
+        // model with the shift only in its notes. The summary and key points it wrote are read by
+        // code too; the titles the model already listed are kept once, without a duplicate.
+        if (card.type == TYPE_IMAGE) {
+            val modelTitles = listOfNotNull(o.optJSONArray("tasks"), o.optJSONArray("reminders"))
+                .flatMap { it.objects() }
+                .map { NotesCleaner.text(it.optString("title")) }
+            addFound(
+                imageFallbackTasks(
+                    summary = o.optString("summary"),
+                    keyPoints = o.arrayOf("highlights", "keyPoints", "key_points").strings(),
+                    modelTitles = modelTitles,
+                    now = whenMade,
+                )
+            )
         }
 
         repo.card(card.id)?.let { Notifications.ready(ctx, it) }
+    }
+
+    /**
+     * Backup task finding for a picture: the picture model sometimes writes a pending action
+     * ("mañana tengo que llamar a Ana") only in its notes. The summary and key points are read
+     * with the same rules as a voice transcript. [modelTitles] are the tasks/reminders the model
+     * already listed: when there is any, nothing is added, so a suggestion is never duplicated.
+     */
+    internal fun imageFallbackTasks(
+        summary: String,
+        keyPoints: List<String>,
+        modelTitles: List<String>,
+        now: LocalDateTime,
+    ): List<TaskFinder.Pending> {
+        if (modelTitles.any { it.isNotBlank() }) return emptyList()
+        val text = (listOf(summary) + keyPoints).filter { it.isNotBlank() }.joinToString("\n")
+        return if (text.isBlank()) emptyList() else TaskFinder.find(text, now)
     }
 
     private fun suggest(cardId: Long, emb: FloatArray, hint: String): Suggestion? {
