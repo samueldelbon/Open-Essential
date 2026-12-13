@@ -37,6 +37,27 @@ class TaskFinderTest {
         assertEquals("2026-12-14", tasks[0].due)
     }
 
+    @Test fun actionBeforeWeekdayBecomesTask() {
+        // The date may come after the action ("pagar el domingo"), not only before it.
+        val tasks = TaskFinder.find("pagar el domingo", now)
+        assertEquals(1, tasks.size)
+        assertEquals("Pagar", tasks[0].title)
+        assertEquals("2026-12-13", tasks[0].due)
+    }
+
+    @Test fun weekdayWithSpanishTimeRangeUsesStartTime() {
+        val tasks = TaskFinder.find("trabajar el domingo de 10 a 18", now)
+        assertEquals(1, tasks.size)
+        assertEquals("Trabajar", tasks[0].title)
+        assertEquals("2026-12-13T10:00", tasks[0].due)
+    }
+
+    @Test fun dateAndTimeRangeAloneBecomesAgendaTask() {
+        val tasks = TaskFinder.find("el domingo 10 a 18", now)
+        assertEquals(1, tasks.size)
+        assertEquals("2026-12-13T10:00", tasks[0].due)
+    }
+
     @Test fun rememberPhraseBecomesTask() {
         val tasks = TaskFinder.find("recuérdame llamar a Ana mañana", now)
         assertEquals(1, tasks.size)

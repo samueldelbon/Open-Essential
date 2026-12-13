@@ -53,6 +53,11 @@ object CloudAi {
      * 2048 tokens keeps a reply from being cut mid-object.
      */
     private const val MAX_TOKENS = 2048
+    /**
+     * Pictures carry a long timetable or roster: ask for the full reply budget so the JSON object
+     * (tasks/reminders/events included) is not cut before the closing brace.
+     */
+    private const val IMAGE_MAX_TOKENS = 2048
     private const val JPEG_QUALITY = 85
 
     private val prefs: CloudPrefs get() = App.instance.cloud
@@ -190,7 +195,13 @@ object CloudAi {
         val content = JSONArray()
             .put(JSONObject().put("type", "text").put("text", userPrompt))
             .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", url)))
-        return request(systemPrompt, content, IMAGE_READ_TIMEOUT_MS, json = false)
+        return request(
+            systemPrompt,
+            content,
+            IMAGE_READ_TIMEOUT_MS,
+            json = false,
+            maxTokens = IMAGE_MAX_TOKENS,
+        )
     }
 
     private fun request(
@@ -198,10 +209,11 @@ object CloudAi {
         userContent: Any,
         readTimeoutMs: Int,
         json: Boolean = false,
+        maxTokens: Int = MAX_TOKENS,
     ): String? {
         for (p in prefs.candidates()) {
             val out = try {
-                call(p, systemPrompt, userContent, readTimeoutMs, json)
+                call(p, systemPrompt, userContent, readTimeoutMs, json, maxTokens)
             } catch (e: Exception) {
                 Log.w(TAG, "${p.id} unavailable: ${e.javaClass.simpleName}")
                 prefs.lastStatus = "Error ${p.label}: ${e.javaClass.simpleName}" +
@@ -222,8 +234,9 @@ object CloudAi {
         userContent: Any,
         readTimeoutMs: Int,
         json: Boolean,
+        maxTokens: Int,
     ): String? {
-        val reply = post(p, systemPrompt, userContent, readTimeoutMs, json = json)
+        val reply = post(p, systemPrompt, userContent, readTimeoutMs, json = json, maxTokens = maxTokens)
         if (reply.code !in 200..299) {
             val detail = reply.body.replace(Regex("\\s+"), " ").trim().take(160)
             prefs.lastStatus = "Error ${p.label} HTTP ${reply.code}" + (if (detail.isNotBlank()) ": $detail" else "")
@@ -247,6 +260,7 @@ object CloudAi {
         readTimeoutMs: Int,
         connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
         json: Boolean = false,
+        maxTokens: Int = MAX_TOKENS,
     ): HttpReply {
         val body = JSONObject().apply {
             put("model", prefs.model(p).trim())
@@ -256,9 +270,10 @@ object CloudAi {
             })
             put("temperature", 0.2)
             // Groq deprecated max_tokens in favour of max_completion_tokens; Gemini and OpenRouter
-            // still take max_tokens. Either way the full-reply budget is the same.
-            if (p.id == CloudPrefs.GROQ.id) put("max_completion_tokens", MAX_TOKENS)
-            else put("max_tokens", MAX_TOKENS)
+            // still take max_tokens (Gemini maps its native maxOutputTokens to this field). Either
+            // way the reply budget is the same, and pictures use their own full-size budget.
+            if (p.id == CloudPrefs.GROQ.id) put("max_completion_tokens", maxTokens)
+            else put("max_tokens", maxTokens)
             // The notes pipeline needs one JSON object. Asking the provider to enforce it (in
             // addition to the prompt's schema) stops markdown fences and prose before/after it.
             if (json) put("response_format", JSONObject().put("type", "json_object"))

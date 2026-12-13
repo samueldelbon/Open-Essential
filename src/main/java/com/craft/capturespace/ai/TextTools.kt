@@ -109,6 +109,10 @@ object WhenFinder {
     private val time24 = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
     private val timeA = Regex("""\b(?:a\s+las?\s+)(\d{1,2})(?::(\d{2}))?\b""", RegexOption.IGNORE_CASE)
     private val timeH = Regex("""\b(\d{1,2})(?::(\d{2}))?\s*(?:h|hrs?|horas?)\b""", RegexOption.IGNORE_CASE)
+    private val timeRange = Regex(
+        """\b(?:de\s+|desde\s+)?(?:las?\s+)?(\d{1,2})(?::(\d{2}))?\s*(?:a|al|hasta)\s*(?:las?\s+)?(\d{1,2})(?::(\d{2}))?\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val noon = Regex("""\b(noon|midday|midnight|mediodía|mediodia|medianoche)\b""", RegexOption.IGNORE_CASE)
 
     fun find(text: String, now: LocalDateTime, limit: Int = 6): List<Found> = scan(text, now).map { it.first }.distinct().take(limit)
@@ -207,6 +211,12 @@ object WhenFinder {
             addTime(m.range, LocalTime.of(h, min))
         }
         timeH.findAll(text).forEach { m ->
+            val h = m.groupValues[1].toInt(); val min = m.groupValues[2].ifEmpty { "0" }.toInt()
+            if (h !in 0..23 || min > 59) return@forEach
+            addTime(m.range, LocalTime.of(h, min))
+        }
+        // A timetable shift ("10 a 18") starts at the first hour; that is the useful due time.
+        timeRange.findAll(text).forEach { m ->
             val h = m.groupValues[1].toInt(); val min = m.groupValues[2].ifEmpty { "0" }.toInt()
             if (h !in 0..23 || min > 59) return@forEach
             addTime(m.range, LocalTime.of(h, min))

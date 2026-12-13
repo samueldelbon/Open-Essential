@@ -274,12 +274,23 @@ object Pipeline {
         if (timedOut.get() || synchronized(stopped) { id in stopped }) throw AiException("Cancelled.")
     }
 
-    /** The same notes rules plus an explicit, machine-friendly JSON-only reply for cloud models. */
-    private fun cloudSystemPrompt(suggestions: Boolean = true): String =
-        systemPrompt() + "\nResponde únicamente con un objeto JSON válido, sin bloques de código markdown ni texto antes o después." +
-            "\nEsquema completo (incluye todas las claves; usa \"\" o [] cuando no haya dato): " +
-            """{"title":"","summary":"","details":[{"label":"","value":""}],"keyPoints":[],"tags":[],"tasks":[{"title":"","due":""}],"reminders":[{"title":"","due":""}],"events":[{"title":"","start":"","end":"","all_day":false,"location":""}],"action_items":[],"transcript":"","topics":[],"key_moments":[]}""" +
+    /**
+     * The same notes rules plus an explicit, machine-friendly JSON-only reply for cloud models.
+     * [prioritiseSchedule] puts tasks, reminders and events before the long prose fields: a model
+     * that runs out of tokens still leaves the schedule in the reply, which is what a picture of
+     * a timetable or shift roster needs most.
+     */
+    private fun cloudSystemPrompt(suggestions: Boolean = true, prioritiseSchedule: Boolean = false): String {
+        val schema = if (prioritiseSchedule) {
+            """{"title":"","tasks":[{"title":"","due":""}],"reminders":[{"title":"","due":""}],"events":[{"title":"","start":"","end":"","all_day":false,"location":""}],"summary":"","details":[{"label":"","value":""}],"keyPoints":[],"tags":[],"action_items":[],"transcript":"","topics":[],"key_moments":[]}"""
+        } else {
+            """{"title":"","summary":"","details":[{"label":"","value":""}],"keyPoints":[],"tags":[],"tasks":[{"title":"","due":""}],"reminders":[{"title":"","due":""}],"events":[{"title":"","start":"","end":"","all_day":false,"location":""}],"action_items":[],"transcript":"","topics":[],"key_moments":[]}"""
+        }
+        return systemPrompt() +
+            "\nResponde únicamente con un objeto JSON válido, sin bloques de código markdown ni texto antes o después." +
+            "\nEsquema completo (incluye todas las claves; usa \"\" o [] cuando no haya dato): " + schema +
             (if (suggestions) "\n" + cloudSuggestionsRules() else "")
+    }
 
     /**
      * The tasks/reminders/events rules, shared by the cloud text and picture prompts, so a chat, a
@@ -329,7 +340,7 @@ object Pipeline {
             // The picture prompt carries the same task/reminder/event rules as the text one: a
             // photographed timetable or a shift roster then produces suggestions, not just prose.
             val cloud = CloudAi.analyseImage(
-                cloudSystemPrompt(suggestions = false),
+                cloudSystemPrompt(suggestions = false, prioritiseSchedule = true),
                 prompt + "\n" + cloudSuggestionsRules(),
                 rgb,
                 w,

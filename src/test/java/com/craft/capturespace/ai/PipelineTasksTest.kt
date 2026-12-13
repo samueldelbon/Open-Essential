@@ -35,6 +35,28 @@ class PipelineTasksTest {
         assertEquals("2026-12-14", tasks[0].due)
     }
 
+    @Test fun pictureNotesWithSpanishScheduleBecomesTask() {
+        val tasks = Pipeline.imageFallbackTasks(
+            summary = "Pagar el domingo de 10 a 18.",
+            keyPoints = emptyList(),
+            modelTitles = emptyList(),
+            now = now,
+        )
+        assertEquals(1, tasks.size)
+        assertEquals("2026-12-13T10:00", tasks[0].due)
+    }
+
+    @Test fun pictureSummaryAndKeyPointShareTheSchedule() {
+        val tasks = Pipeline.imageFallbackTasks(
+            summary = "Pagar el domingo.",
+            keyPoints = listOf("10 a 18"),
+            modelTitles = emptyList(),
+            now = now,
+        )
+        assertEquals(1, tasks.size)
+        assertEquals("2026-12-13T10:00", tasks[0].due)
+    }
+
     @Test fun noFallbackWhenTheModelAlreadyListedATask() {
         assertTrue(
             Pipeline.imageFallbackTasks(

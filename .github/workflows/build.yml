@@ -37,21 +37,29 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Generate stable debug keystore
-        # Recreate the debug keystore on every run so all debug APKs share the
-        # same signing identity (the runner's default one is not reproducible).
+      - name: Restore stable debug keystore
+        # Restore the same signing identity on every run from GitHub Secrets so
+        # debug builds stay upgradeable over the previous APK. Only generate a
+        # throwaway keystore when the secret is not configured.
+        env:
+          ANDROID_DEBUG_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
         run: |
-          mkdir -p ~/.android
-          rm -f ~/.android/debug.keystore
-          keytool -genkeypair \
-            -keystore ~/.android/debug.keystore \
-            -alias androiddebugkey \
-            -storepass android \
-            -keypass android \
-            -dname "CN=Android Debug,O=Android,C=US" \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000
+          if [ -n "$ANDROID_DEBUG_KEYSTORE" ]; then
+            mkdir -p ~/.android && echo "$ANDROID_DEBUG_KEYSTORE" | base64 -d > ~/.android/debug.keystore
+          else
+            echo "::warning::ANDROID_DEBUG_KEYSTORE is empty; generating a temporary debug keystore."
+            mkdir -p ~/.android
+            rm -f ~/.android/debug.keystore
+            keytool -genkeypair \
+              -keystore ~/.android/debug.keystore \
+              -alias androiddebugkey \
+              -storepass android \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000
+          fi
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
