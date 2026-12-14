@@ -5,6 +5,7 @@ package com.craft.capturespace.ui
 import android.content.Intent
 import android.text.format.DateFormat
 import android.widget.Toast
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -184,17 +187,32 @@ private fun BentoHome(nav: Nav) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = App.instance.repo
+    var dayOpen by rememberSaveable { mutableStateOf(false) }
     val cards by repoState { it.cards() }
     val confirmed by repoState { it.items() }
     val suggested by repoState { it.suggestedItems() }
     val all = cards ?: return
     val plan = (confirmed ?: return) + (suggested ?: return)
 
-    val todayEnd = startOfToday() + 86_400_000L
+    val todayStart = startOfToday()
+    val todayEnd = todayStart + 86_400_000L
+    // Active tasks stay visible even when the AI couldn't pin them to a date: today's first,
+    // then the ones without a time, then anything planned ahead.
     val pendingTasks = plan
-        .filter { it.kind == "task" && !it.done && (it.start == null || it.start < todayEnd) }
-        .sortedWith(compareBy<PlanItem> { it.start == null }.thenBy { it.start ?: Long.MAX_VALUE })
+        .filter { it.kind == "task" && !it.done }
+        .sortedWith(
+            compareBy<PlanItem> {
+                when {
+                    it.start == null -> 1
+                    it.start < todayEnd -> 0
+                    else -> 2
+                }
+            }.thenBy { it.start ?: Long.MAX_VALUE }
+        )
     val doneToday = plan.count { it.kind == "task" && it.done && it.start != null && it.start < todayEnd }
+    val eventsToday = plan
+        .filter { it.kind == "event" && !it.done && (it.end ?: it.start ?: todayStart) >= todayStart && (it.start ?: todayStart) < todayEnd }
+        .sortedBy { it.start ?: Long.MAX_VALUE }
     // The analysis pipeline walks captures through PENDING -> PROCESSING -> UPDATING -> DONE.
     val processing = all.firstOrNull {
         it.status == Status.PENDING || it.status == Status.PROCESSING || it.status == Status.UPDATING
@@ -238,7 +256,7 @@ private fun BentoHome(nav: Nav) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item(key = "header") { BentoHeader() }
+        item(key = "header") { BentoHeader(onOpenDay = { dayOpen = true }) }
 
         item(key = "agenda-title") {
             BentoSection("AGENDA · TAREAS DEL DÍA", "VER TODO") { nav.homeTab = 3 }
@@ -282,11 +300,23 @@ private fun BentoHome(nav: Nav) {
             }
         }
     }
+
+    if (dayOpen) {
+        DailySummarySheet(
+            tasks = pendingTasks,
+            events = eventsToday,
+            doneToday = doneToday,
+            capturesToday = all.count { it.created >= todayStart },
+            onOpenTasks = { dayOpen = false; nav.homeTab = 3 },
+            onClose = { dayOpen = false },
+        )
+    }
 }
 
 @Composable
-private fun BentoHeader() {
+private fun BentoHeader(onOpenDay: () -> Unit) {
     val t = LocalTones.current
+    val ctx = LocalContext.current
     // The round capture shortcut floats at the top right of HomeScreen; leave room for it.
     Column(Modifier.fillMaxWidth().padding(top = 10.dp, end = 52.dp, bottom = 2.dp)) {
         Text(
@@ -295,9 +325,16 @@ private fun BentoHeader() {
             fontSize = 17.sp, letterSpacing = 3.sp, maxLines = 1
         )
         Spacer(Modifier.height(7.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // The whole line, chip included, opens the day's summary.
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(50))
+                .clickable(onClickLabel = "Abrir el resumen del día") {
+                    Haptics.tap(ctx); onOpenDay()
+                }.padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
-                "INICIO - RESUMEN DEL DÍA",
+                "INICIO · RESUMEN DEL DÍA",
                 color = t.text3, fontFamily = FontFamily.Monospace,
                 fontSize = 9.sp, letterSpacing = 1.1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
@@ -320,6 +357,136 @@ private fun DayPill() {
         Box(Modifier.size(6.dp).clip(CircleShape).background(t.amber))
         Spacer(Modifier.width(6.dp))
         Text("MI DÍA", color = t.text, fontFamily = FontFamily.Monospace, fontSize = 9.sp, letterSpacing = 1.sp)
+    }
+}
+
+/**
+ * The day at a glance, opened from the "INICIO · RESUMEN DEL DÍA" header or the MI DÍA chip:
+ * counts, the active tasks (dated or not) and today's events, with a way to the full list.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DailySummarySheet(
+    tasks: List<PlanItem>,
+    events: List<PlanItem>,
+    doneToday: Int,
+    capturesToday: Int,
+    onOpenTasks: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    val repo = App.instance.repo
+    val shape = RoundedCornerShape(20.dp)
+    fun complete(item: PlanItem) {
+        if (item.suggested) {
+            val real = repo.confirmItem(item.id) ?: item
+            repo.updateItem(real.copy(done = true))
+        } else {
+            repo.updateItem(item.copy(done = true))
+        }
+        Reminders.cancel(ctx, item.id)
+    }
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = t.bg) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 28.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "MI DÍA", color = t.text, fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    DateFormat.getMediumDateFormat(ctx).format(Date()).uppercase(),
+                    color = t.text3, fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp, letterSpacing = 1.sp, maxLines = 1
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "RESUMEN DEL DÍA", color = t.text, fontFamily = FontFamily.Monospace,
+                fontSize = 22.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SummaryStat("ACTIVAS", tasks.size, t.amber)
+                SummaryStat("HECHAS", doneToday, t.text2)
+                SummaryStat("EVENTOS", events.size, t.text2)
+                SummaryStat("CAPTURAS", capturesToday, t.text2)
+            }
+            Spacer(Modifier.height(18.dp))
+            if (tasks.isEmpty() && events.isEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape).padding(16.dp)
+                ) {
+                    Text("Nada pendiente para hoy.", color = t.text, fontSize = 15.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Las tareas y eventos de tus capturas aparecerán aquí.", color = t.text3, fontSize = 12.sp)
+                }
+            }
+            if (tasks.isNotEmpty()) {
+                Text(
+                    "AGENDA · TAREAS ACTIVAS", color = t.text3, fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(7.dp))
+                Column(
+                    Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape).padding(horizontal = 14.dp, vertical = 4.dp)
+                ) {
+                    val shown = tasks.take(5)
+                    shown.forEachIndexed { index, item ->
+                        AgendaTaskRow(item) { complete(item) }
+                        if (index != shown.lastIndex) Box(Modifier.fillMaxWidth().height(1.dp).background(t.border))
+                    }
+                    if (tasks.size > shown.size) {
+                        Text(
+                            "+${tasks.size - shown.size} TAREAS MÁS",
+                            color = t.text3, fontFamily = FontFamily.Monospace,
+                            fontSize = 9.sp, letterSpacing = 1.sp,
+                            modifier = Modifier.padding(vertical = 9.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+            if (events.isNotEmpty()) {
+                Text(
+                    "EVENTOS DE HOY", color = t.text3, fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(7.dp))
+                Column(
+                    Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape).padding(horizontal = 14.dp, vertical = 4.dp)
+                ) {
+                    val shown = events.take(4)
+                    shown.forEachIndexed { index, item ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Ico.Calendar, t.amber, 16.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(item.title, color = t.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(whenLabel(ctx, item), color = t.text3, fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                        if (index != shown.lastIndex) Box(Modifier.fillMaxWidth().height(1.dp).background(t.border))
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+            Pill("VER TODAS LAS TAREAS", onOpenTasks, Modifier.fillMaxWidth(), filled = false)
+        }
+    }
+}
+
+@Composable
+private fun RowScope.SummaryStat(label: String, value: Int, accent: Color) {
+    val t = LocalTones.current
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier.weight(1f).clip(shape).background(t.card).border(1.dp, t.border, shape).padding(horizontal = 10.dp, vertical = 12.dp)
+    ) {
+        Text("$value", color = accent, fontFamily = FontFamily.Monospace, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(4.dp))
+        Text(label, color = t.text3, fontFamily = FontFamily.Monospace, fontSize = 8.sp, letterSpacing = 0.8.sp, maxLines = 1)
     }
 }
 
@@ -358,10 +525,10 @@ private fun AgendaBento(tasks: List<PlanItem>, doneToday: Int, onOpen: () -> Uni
         Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape).padding(16.dp)
     ) {
         if (tasks.isEmpty()) {
-            Text("No hay tareas pendientes para hoy.", color = t.text, fontSize = 15.sp)
+            Text("No hay tareas pendientes.", color = t.text, fontSize = 15.sp)
             Spacer(Modifier.height(5.dp))
             Text(
-                "La IA añadirá aquí las tareas que encuentre en tus capturas.",
+                "La IA añadirá aquí las tareas activas que encuentre en tus capturas.",
                 color = t.text3, fontSize = 12.sp, lineHeight = 17.sp
             )
         } else {
@@ -652,9 +819,16 @@ private fun LibraryTab(nav: Nav) {
     var filter by rememberSaveable { mutableStateOf("all") }
     val cards by repoState { it.cards() }
     val colsState by repoState { it.collections() }
+    val planState by repoState { it.items() + it.suggestedItems() }
     val cols = colsState.orEmpty()
+    val taskCardIds = planState.orEmpty()
+        .filter { it.kind == "task" }
+        .mapNotNull { it.cardId }
+        .toSet()
     val selected = remember { mutableStateListOf<Long>() }
     var addTo by remember { mutableStateOf<List<Long>?>(null) }
+    var collapsedGroups by rememberSaveable { mutableStateOf("") }
+    val collapsed = collapsedGroups.split(',').filter { it.isNotEmpty() }.toSet()
     val list = cards ?: return
     val shown = when (filter) {
         "image" -> list.filter { it.type == TYPE_IMAGE }
@@ -663,6 +837,10 @@ private fun LibraryTab(nav: Nav) {
         else -> list
     }
     val suggestion = list.firstOrNull { it.suggestion != null }
+    val groups = captureGroups(shown)
+    val toggleGroup: (String) -> Unit = { id ->
+        collapsedGroups = if (id in collapsed) (collapsed - id).joinToString(",") else (collapsed + id).joinToString(",")
+    }
 
     Column {
         if (selected.isNotEmpty()) {
@@ -688,43 +866,15 @@ private fun LibraryTab(nav: Nav) {
             EmptyState("VACÍO", "Pulsa dos veces el botón de bajar volumen para capturar la pantalla, manténlo pulsado para grabar una nota de voz o usa la barra de abajo. Tus capturas aparecerán aquí.", Modifier.padding(top = 60.dp))
             return@Column
         }
-        LazyVerticalStaggeredGrid(
-            columns = StaggeredGridCells.Fixed(gridColumns()),
+        LazyColumn(
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 16.dp),
-            verticalItemSpacing = 10.dp,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // "You've captured 5 images and 9 notes this month." (picture-16, Library page).
-            item(span = StaggeredGridItemSpan.FullLine, key = "headline") {
-                val monthStart = Calendar.getInstance().apply {
-                    set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                val month = list.filter { it.created >= monthStart }
-                val parts = listOf(
-                    month.count { it.type == TYPE_IMAGE } to "foto",
-                    month.count { it.type == TYPE_VOICE } to "audio",
-                    month.count { it.type == TYPE_NOTE } to "nota",
-                ).filter { it.first > 0 }
-                Text(
-                    androidx.compose.ui.text.buildAnnotatedString {
-                        if (parts.isEmpty()) append("Aún no has capturado nada este mes.")
-                        else {
-                            append("Has capturado ")
-                            parts.forEachIndexed { i, (n, w) ->
-                                if (i > 0) append(if (i == parts.lastIndex) " y " else ", ")
-                                pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold)); append("$n $w" + if (n == 1) "" else "s"); pop()
-                            }
-                            append(" este mes.")
-                        }
-                    },
-                    fontSize = 27.sp, lineHeight = 33.sp, color = t.text,
-                    modifier = Modifier.padding(start = 12.dp, end = 40.dp, top = 20.dp, bottom = 6.dp)
-                )
-            }
+            item(key = "headline") { LibraryMonthBar(list) }
             // The original's Library: a row of collection cards (count, name, cover), then captures.
             if (cols.isNotEmpty() && filter == "all" && selected.isEmpty()) {
-                item(span = StaggeredGridItemSpan.FullLine, key = "collections") {
+                item(key = "collections") {
                     Column {
                         Row(Modifier.fillMaxWidth().clickable { nav.homeTab = 2 }.padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("COLECCIONES", color = t.text, fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
@@ -744,29 +894,243 @@ private fun LibraryTab(nav: Nav) {
                                 }
                             }
                         }
-                        Text("CAPTURAS", color = t.text, fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 8.dp, top = 18.dp, bottom = 2.dp))
                     }
                 }
             }
             if (suggestion != null && filter == "all") {
-                item(span = StaggeredGridItemSpan.FullLine, key = "suggestion") { SuggestionBanner(suggestion, nav) }
+                item(key = "suggestion") { SuggestionBanner(suggestion, nav) }
             }
-            items(shown, key = { it.id }) { c ->
-                CaptureCard(
-                    c, selected = c.id in selected,
-                    onClick = {
-                        if (selected.isNotEmpty()) { if (c.id in selected) selected.remove(c.id) else selected.add(c.id) }
-                        else nav.push(Screen.Detail(c.id))
-                    },
-                    onLongClick = { if (c.id in selected) selected.remove(c.id) else selected.add(c.id) }
+            item(key = "captures-title") {
+                Text(
+                    "CAPTURAS", color = t.text, fontSize = 10.sp, letterSpacing = 1.4.sp,
+                    fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 2.dp)
                 )
+            }
+            if (groups.isEmpty()) {
+                item(key = "captures-empty") {
+                    Text(
+                        "No hay capturas con este filtro.", color = t.text3, fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 8.dp, top = 8.dp)
+                    )
+                }
+            }
+            groups.forEach { group ->
+                val expanded = group.id !in collapsed
+                item(key = "group-${group.id}") {
+                    CaptureGroupHeader(group, expanded) { toggleGroup(group.id) }
+                }
+                if (expanded) {
+                    items(group.cards.chunked(3), key = { row -> "g-${group.id}-${row.first().id}" }) { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { c ->
+                                LibraryCaptureTile(
+                                    c,
+                                    selected = c.id in selected,
+                                    hasTask = c.id in taskCardIds,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        if (selected.isNotEmpty()) { if (c.id in selected) selected.remove(c.id) else selected.add(c.id) }
+                                        else nav.push(Screen.Detail(c.id))
+                                    },
+                                    onLongClick = { if (c.id in selected) selected.remove(c.id) else selected.add(c.id) },
+                                )
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
             }
         }
     }
     addTo?.let { ids ->
         AddToCollectionDialog(ids, onDone = { addTo = null; selected.clear() })
     }
+}
+
+/** "18 FOTOS · 3 AUDIOS · 4 NOTAS ESTE MES", as one compact monospaced line. */
+@Composable
+private fun LibraryMonthBar(cards: List<Card>) {
+    val t = LocalTones.current
+    val monthStart = Calendar.getInstance().apply {
+        set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val month = cards.filter { it.created >= monthStart }
+    val parts = listOf(
+        month.count { it.type == TYPE_IMAGE } to ("FOTO" to "FOTOS"),
+        month.count { it.type == TYPE_VOICE } to ("AUDIO" to "AUDIOS"),
+        month.count { it.type == TYPE_NOTE } to ("NOTA" to "NOTAS"),
+    ).filter { it.first > 0 }.map { (n, words) -> "$n ${if (n == 1) words.first else words.second}" }
+    val line = if (parts.isEmpty()) "SIN CAPTURAS ESTE MES" else parts.joinToString(" · ") + " ESTE MES"
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(6.dp).clip(RoundedCornerShape(1.dp)).background(t.amber))
+        Spacer(Modifier.width(9.dp))
+        Text(
+            line, color = t.text2, fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp, letterSpacing = 1.1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private data class CaptureGroup(val id: String, val label: String, val cards: List<Card>)
+
+/** Today, yesterday, the rest of this week and everything older; only groups with captures are returned. */
+private fun captureGroups(cards: List<Card>): List<CaptureGroup> {
+    val today = startOfToday()
+    val yesterday = today - 86_400_000L
+    val week = today - 6 * 86_400_000L
+    val byGroup = cards.groupBy {
+        when {
+            it.created >= today -> "today"
+            it.created >= yesterday -> "yesterday"
+            it.created >= week -> "week"
+            else -> "older"
+        }
+    }
+    return listOf(
+        "today" to "HOY",
+        "yesterday" to "AYER",
+        "week" to "ESTA SEMANA",
+        "older" to "ANTERIORES",
+    ).mapNotNull { (id, label) -> byGroup[id]?.takeIf { it.isNotEmpty() }?.let { CaptureGroup(id, label, it) } }
+}
+
+@Composable
+private fun CaptureGroupHeader(group: CaptureGroup, expanded: Boolean, onToggle: () -> Unit) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    val rotation by animateFloatAsState(if (expanded) 90f else -90f, label = "group-chevron")
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp).clip(shape).background(t.card)
+            .border(1.dp, t.border, shape)
+            .clickable(onClickLabel = if (expanded) "Contraer" else "Expandir") {
+                Haptics.tap(ctx); onToggle()
+            }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "${group.label} (${group.cards.size})", color = t.text2, fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Icon(Ico.Back, t.text3, 14.dp, Modifier.rotate(rotation))
+    }
+}
+
+/**
+ * A capture in the three-column library grid: square, with a 1 dp hairline. Images show a cropped
+ * preview and a one-line title over a soft gradient; audio a waveform and its length; notes and
+ * links their icon and a short excerpt. A small amber type marker sits at the top right.
+ */
+@Composable
+private fun LibraryCaptureTile(
+    card: Card,
+    selected: Boolean,
+    hasTask: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    val shape = RoundedCornerShape(10.dp)
+    val link = com.craft.capturespace.data.Meta.link(card.meta)
+    val badge = when {
+        hasTask -> Ico.Check
+        card.type == TYPE_VOICE || card.audio != null -> Ico.Mic
+        link != null -> Ico.Link
+        else -> null
+    }
+    Box(
+        modifier.aspectRatio(1f).clip(shape).background(t.card2)
+            .then(
+                if (selected) Modifier.border(2.dp, t.text, shape)
+                else Modifier.border(1.dp, t.border, shape)
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { Haptics.shortcut(ctx, "long-press"); onLongClick() },
+                onClickLabel = if (selected) "Deseleccionar captura" else "Abrir captura",
+                onLongClickLabel = "Seleccionar captura",
+            )
+    ) {
+        when (card.type) {
+            TYPE_IMAGE -> {
+                val file = card.file
+                if (file != null) {
+                    CaptureImage(file, 480, Modifier.matchParentSize(), crop = true)
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Icon(Ico.Image, t.text3, 22.dp) }
+                }
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.54f)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))))
+                )
+                val title = imageTitle(card)
+                if (title.isNotBlank()) {
+                    Text(
+                        title, color = Color.White, fontSize = 10.sp, lineHeight = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                            .padding(start = 8.dp, end = 8.dp, bottom = 7.dp)
+                    )
+                }
+            }
+            TYPE_VOICE -> {
+                Column(
+                    Modifier.fillMaxSize().padding(10.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Waveform(card.id, Modifier.fillMaxWidth(0.9f).height(24.dp), t.text2)
+                    Spacer(Modifier.height(7.dp))
+                    Text(
+                        durationLabel(card.durationMs), color = t.text, fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp, letterSpacing = 0.6.sp
+                    )
+                }
+            }
+            else -> {
+                Column(Modifier.fillMaxSize().padding(9.dp)) {
+                    Icon(if (link != null) Ico.Link else Ico.Note, t.text2, 15.dp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        noteExcerpt(card), color = t.text, fontSize = 10.sp, lineHeight = 13.sp,
+                        maxLines = 4, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (badge != null) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp).clip(CircleShape)
+                    .background(t.bg.copy(alpha = 0.78f)).border(1.dp, t.border.copy(alpha = 0.6f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) { Icon(badge, t.amber, 11.dp) }
+        }
+    }
+}
+
+private fun imageTitle(card: Card): String =
+    card.title.ifBlank { card.summary.lineSequence().firstOrNull().orEmpty() }
+        .lineSequence().firstOrNull().orEmpty().trim().take(48)
+
+private fun noteExcerpt(card: Card): String {
+    val link = com.craft.capturespace.data.Meta.link(card.meta)
+    val doc = com.craft.capturespace.data.Meta.doc(card.meta)
+    return when {
+        link != null -> link.title ?: link.description ?: card.displayTitle
+        doc != null -> doc.title ?: card.displayTitle
+        card.title.isNotBlank() -> card.title
+        card.summary.isNotBlank() -> card.summary
+        else -> card.note
+    }.replace('\n', ' ').trim().take(140)
 }
 
 @Composable
