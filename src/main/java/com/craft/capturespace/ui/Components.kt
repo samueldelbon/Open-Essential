@@ -67,7 +67,7 @@ fun <T> repoState(vararg keys: Any?, load: (Repo) -> T): State<T?> {
 
 // ---------- icons (drawn, so they match the thin line style) ----------
 
-enum class Ico { Mic, Camera, Image, Note, Screen, Stop, Pause, Play, Flag, Back, Search, Gear, More, Plus, Check, Trash, Share, Close, Calendar, Folder, Sparkle, Restore, Edit }
+enum class Ico { Mic, Camera, Image, Note, Screen, Stop, Pause, Play, Flag, Back, Search, Gear, More, Plus, Check, Trash, Share, Close, Calendar, Folder, Sparkle, Restore, Edit, Link }
 
 @Composable
 fun Icon(kind: Ico, tint: Color = LocalTones.current.text, size: Dp = 22.dp, modifier: Modifier = Modifier) {
@@ -171,6 +171,11 @@ private fun DrawScope.drawIco(k: Ico, c: Color) {
             line(0.2f, 0.28f, 0.2f, 0.46f); line(0.2f, 0.46f, 0.37f, 0.42f)
         }
         Ico.Edit -> { line(0.22f, 0.78f, 0.7f, 0.3f); line(0.62f, 0.22f, 0.78f, 0.38f); line(0.22f, 0.78f, 0.2f, 0.82f) }
+        Ico.Link -> {
+            drawRoundRect(c, Offset(0.12f * w, 0.41f * w), Size(0.34f * w, 0.18f * w), CornerRadius(0.09f * w), style = st)
+            drawRoundRect(c, Offset(0.54f * w, 0.41f * w), Size(0.34f * w, 0.18f * w), CornerRadius(0.09f * w), style = st)
+            line(0.4f, 0.5f, 0.6f, 0.5f)
+        }
     }
 }
 
@@ -299,7 +304,7 @@ fun Pill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, fille
 }
 
 @Composable
-fun Pulse(color: Color = Palette.Red, size: Dp = 8.dp) {
+fun Pulse(color: Color = Palette.Amber, size: Dp = 8.dp) {
     val tr = rememberInfiniteTransition(label = "pulse")
     val a by tr.animateFloat(0.25f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "a")
     Box(Modifier.size(size).alpha(a).clip(CircleShape).background(color))
@@ -317,12 +322,12 @@ fun StatusLine(card: Card) {
     val t = LocalTones.current
     when (card.status) {
         Status.PENDING, Status.PROCESSING -> Row(verticalAlignment = Alignment.CenterVertically) {
-            Pulse(); Spacer(Modifier.width(6.dp))
-            Text(if (card.type == TYPE_VOICE) "Resumiendo..." else "Analizando...", fontSize = 12.sp, color = t.text3)
+            Pulse(t.amber); Spacer(Modifier.width(6.dp))
+            Text(if (card.type == TYPE_VOICE) "Resumiendo..." else "Analizando...", fontSize = 12.sp, color = t.amber)
         }
         Status.UPDATING -> Row(verticalAlignment = Alignment.CenterVertically) {
-            Pulse(); Spacer(Modifier.width(6.dp))
-            Text("Actualizando…", fontSize = 12.sp, color = t.text3)
+            Pulse(t.amber); Spacer(Modifier.width(6.dp))
+            Text("Actualizando…", fontSize = 12.sp, color = t.amber)
         }
         Status.FAILED -> Text("No se pudo analizar · toca para ver por qué", fontSize = 12.sp, color = Palette.Red)
         Status.OFFLINE -> Text("Esperando conexión", fontSize = 12.sp, color = t.text3)
@@ -339,7 +344,7 @@ fun CaptureCard(card: Card, selected: Boolean, onClick: () -> Unit, onLongClick:
     val shape = RoundedCornerShape(Dimens.RadiusM)
     Column(
         Modifier.fillMaxWidth().clip(shape).background(t.card)
-            .then(if (selected) Modifier.border(2.dp, Palette.Red, shape) else Modifier)
+            .then(if (selected) Modifier.border(2.dp, t.text, shape) else Modifier)
             .combinedClickable(onClick = onClick, onLongClick = { Haptics.shortcut(ctxH, "long-press"); onLongClick() })
     ) {
         when (card.type) {
@@ -473,7 +478,7 @@ fun AiHint(text: String = "La información puede contener algunas imprecisiones.
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.YellowTint).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Ico.Sparkle, Palette.Yellow, 16.dp)
+        Icon(Ico.Sparkle, t.amber, 16.dp)
         Spacer(Modifier.width(8.dp))
         Text(text, fontSize = 12.sp, color = t.text2)
     }

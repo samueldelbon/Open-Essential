@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,13 +38,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.craft.capturespace.App
 import com.craft.capturespace.capture.CaptureActivity
+import com.craft.capturespace.capture.Importer
+import com.craft.capturespace.capture.LinkPreview
 import com.craft.capturespace.data.Card
 import com.craft.capturespace.data.PlanItem
 import com.craft.capturespace.data.Reminders
+import com.craft.capturespace.data.Status
 import com.craft.capturespace.data.TYPE_IMAGE
 import com.craft.capturespace.data.TYPE_NOTE
 import com.craft.capturespace.data.TYPE_VOICE
 import com.craft.capturespace.shortcuts.Haptics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Date
 
@@ -76,7 +83,7 @@ fun HomeScreen(nav: Nav) {
         BackHandlerCompat(nav.homeTab != 0) { nav.homeTab = 0 }
         Box(Modifier.weight(1f)) {
             when (nav.homeTab) {
-                0 -> Centered(960) { ForYouTab(nav) }
+                0 -> Centered(960) { BentoHome(nav) }
                 1 -> LibraryTab(nav)
                 2 -> CollectionsTab(nav)
                 else -> Centered { TasksTab() }
@@ -129,6 +136,9 @@ private fun BottomNav(tab: Int, onTab: (Int) -> Unit, onSettings: () -> Unit, on
                         if (on) {
                             Spacer(Modifier.width(8.dp))
                             Text(label, color = t.text, fontSize = 14.sp, maxLines = 1, softWrap = false)
+                            Spacer(Modifier.width(7.dp))
+                            // Red is the active-tab indicator, one of its three semantic uses.
+                            Box(Modifier.size(4.dp).clip(CircleShape).background(Palette.Red))
                         }
                     }
                 }
@@ -156,6 +166,482 @@ fun CaptureBar(onNote: () -> Unit, onPhoto: () -> Unit, onVoice: () -> Unit) {
             Icon(Ico.Mic, Color.White, 20.dp)
         }
     }
+}
+
+// ---------- Bento home ----------
+
+/**
+ * The "Inicio" page: a technical header, the day's agenda, four quick capture actions, the
+ * capture the AI is working on, and recent captures. Nothing but Compose foundation/material3.
+ *
+ * Note: this app does not use WorkManager. Background analysis runs in [com.craft.capturespace.ai.Pipeline]
+ * on the Application's coroutine scope, and writes [Status.PROCESSING]/[Status.UPDATING] to the
+ * capture row. The progress card below listens to those states, so it needs no extra dependency.
+ */
+@Composable
+private fun BentoHome(nav: Nav) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repo = App.instance.repo
+    val cards by repoState { it.cards() }
+    val confirmed by repoState { it.items() }
+    val suggested by repoState { it.suggestedItems() }
+    val all = cards ?: return
+    val plan = (confirmed ?: return) + (suggested ?: return)
+
+    val todayEnd = startOfToday() + 86_400_000L
+    val pendingTasks = plan
+        .filter { it.kind == "task" && !it.done && (it.start == null || it.start < todayEnd) }
+        .sortedWith(compareBy<PlanItem> { it.start == null }.thenBy { it.start ?: Long.MAX_VALUE })
+    val doneToday = plan.count { it.kind == "task" && it.done && it.start != null && it.start < todayEnd }
+    // The analysis pipeline walks captures through PENDING -> PROCESSING -> UPDATING -> DONE.
+    val processing = all.firstOrNull {
+        it.status == Status.PENDING || it.status == Status.PROCESSING || it.status == Status.UPDATING
+    }
+    val recent = all.take(4)
+    val recentCollections by repoState(recent.map { it.id }) { r ->
+        val names = r.collections().associate { it.id to it.name }
+        recent.associate { c -> c.id to r.cardCollectionIds(c.id).mapNotNull { names[it] } }
+    }
+
+    val capture: (String) -> Unit = { mode ->
+        Haptics.tap(ctx)
+        ctx.startActivity(
+            Intent(ctx, CaptureActivity::class.java)
+                .setAction(CaptureActivity.ACTION)
+                .putExtra("mode", mode)
+        )
+    }
+    val saveLink: () -> Unit = {
+        val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+        val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(ctx)?.toString()?.trim().orEmpty()
+        if (LinkPreview.firstUrl(text) == null) {
+            Toast.makeText(ctx, "Copia un enlace para guardarlo.", Toast.LENGTH_SHORT).show()
+        } else {
+            Haptics.tap(ctx)
+            scope.launch {
+                val id = withContext(Dispatchers.IO) { Importer.note(ctx.applicationContext, text) }
+                val msg = when {
+                    id == null -> "No se pudo guardar el enlace."
+                    App.instance.settings.linkPreviews == "ask" -> "Enlace guardado. Abre la captura para analizarlo."
+                    else -> "Enlace guardado. La IA lo analizará en segundo plano."
+                }
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item(key = "header") { BentoHeader() }
+
+        item(key = "agenda-title") {
+            BentoSection("AGENDA · TAREAS DEL DÍA", "VER TODO") { nav.homeTab = 3 }
+        }
+        item(key = "agenda") {
+            AgendaBento(pendingTasks, doneToday, onOpen = { nav.homeTab = 3 })
+        }
+
+        item(key = "capture-title") { BentoSection("CAPTURA RÁPIDA") }
+        item(key = "capture") {
+            QuickCaptureBento(
+                onNote = { capture("note") },
+                onAudio = { capture("voice") },
+                onCamera = { capture("photo") },
+                onLink = saveLink,
+            )
+        }
+
+        if (processing != null) {
+            item(key = "processing") {
+                ProcessingBento(processing, t, onOpen = { nav.push(Screen.Detail(processing.id)) })
+            }
+        }
+
+        item(key = "recent-title") {
+            BentoSection("RECIENTES", "VER TODO") { nav.homeTab = 1 }
+        }
+        if (recent.isEmpty()) {
+            item(key = "recent-empty") {
+                Text(
+                    "Aún no hay capturas. Usa los accesos rápidos para empezar tu espacio.",
+                    color = t.text3, fontSize = 13.sp, lineHeight = 19.sp,
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp, bottom = 8.dp)
+                )
+            }
+        } else {
+            items(recent, key = { "recent-${it.id}" }) { c ->
+                RecentBentoCard(c, recentCollections?.get(c.id).orEmpty()) {
+                    nav.push(Screen.Detail(c.id))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BentoHeader() {
+    val t = LocalTones.current
+    // The round capture shortcut floats at the top right of HomeScreen; leave room for it.
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp, end = 52.dp, bottom = 2.dp)) {
+        Text(
+            "OPEN ESSENTIAL",
+            color = t.text, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
+            fontSize = 17.sp, letterSpacing = 3.sp, maxLines = 1
+        )
+        Spacer(Modifier.height(7.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "INICIO - RESUMEN DEL DÍA",
+                color = t.text3, fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp, letterSpacing = 1.1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Spacer(Modifier.width(10.dp))
+            DayPill()
+        }
+    }
+}
+
+@Composable
+private fun DayPill() {
+    val t = LocalTones.current
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier.clip(shape).background(t.card).border(1.dp, t.border, shape)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(t.amber))
+        Spacer(Modifier.width(6.dp))
+        Text("MI DÍA", color = t.text, fontFamily = FontFamily.Monospace, fontSize = 9.sp, letterSpacing = 1.sp)
+    }
+}
+
+@Composable
+private fun BentoSection(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    Row(
+        Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            title, color = t.text3, fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        if (action != null && onAction != null) {
+            Text(
+                action, color = t.text2, fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp, letterSpacing = 1.sp,
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                    Haptics.tap(ctx); onAction()
+                }.padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AgendaBento(tasks: List<PlanItem>, doneToday: Int, onOpen: () -> Unit) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    val repo = App.instance.repo
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape).padding(16.dp)
+    ) {
+        if (tasks.isEmpty()) {
+            Text("No hay tareas pendientes para hoy.", color = t.text, fontSize = 15.sp)
+            Spacer(Modifier.height(5.dp))
+            Text(
+                "La IA añadirá aquí las tareas que encuentre en tus capturas.",
+                color = t.text3, fontSize = 12.sp, lineHeight = 17.sp
+            )
+        } else {
+            val shown = tasks.take(4)
+            shown.forEachIndexed { index, item ->
+                AgendaTaskRow(item) {
+                    if (item.suggested) {
+                        val real = repo.confirmItem(item.id) ?: item
+                        repo.updateItem(real.copy(done = true))
+                    } else {
+                        repo.updateItem(item.copy(done = true))
+                    }
+                    Reminders.cancel(ctx, item.id)
+                }
+                if (index != shown.lastIndex) {
+                    Spacer(Modifier.height(2.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(t.border))
+                    Spacer(Modifier.height(2.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(t.border))
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "$doneToday de ${tasks.size + doneToday} completadas",
+                color = t.text3, fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp, letterSpacing = 0.8.sp
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                "VER TODAS", color = t.text2, fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp, letterSpacing = 1.sp,
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                    Haptics.tap(ctx); onOpen()
+                }.padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AgendaTaskRow(item: PlanItem, onDone: () -> Unit) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(22.dp).clip(CircleShape).border(1.dp, t.text3, CircleShape)
+                .clickable(onClickLabel = "Marcar como completada") { Haptics.tap(ctx); onDone() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (item.suggested) Box(Modifier.size(6.dp).clip(CircleShape).background(t.amber.copy(alpha = 0.55f)))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                item.title, color = t.text, fontSize = 15.sp, lineHeight = 20.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.start != null) {
+                    Text(whenLabel(ctx, item), color = t.text3, fontSize = 11.sp)
+                }
+                if (item.suggested) {
+                    if (item.start != null) Spacer(Modifier.width(7.dp))
+                    Text(
+                        "IA", color = t.amber, fontFamily = FontFamily.Monospace,
+                        fontSize = 9.sp, letterSpacing = 1.sp, fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickCaptureBento(
+    onNote: () -> Unit,
+    onAudio: () -> Unit,
+    onCamera: () -> Unit,
+    onLink: () -> Unit,
+) {
+    val t = LocalTones.current
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape).padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        QuickCaptureButton(Ico.Note, "Nota", Modifier.weight(1f), onClick = onNote)
+        QuickCaptureButton(Ico.Mic, "Audio", Modifier.weight(1f), dot = Palette.Red, onClick = onAudio)
+        QuickCaptureButton(Ico.Camera, "Cámara", Modifier.weight(1f), onClick = onCamera)
+        QuickCaptureButton(Ico.Link, "Enlace", Modifier.weight(1f), onClick = onLink)
+    }
+}
+
+@Composable
+private fun QuickCaptureButton(
+    icon: Ico,
+    label: String,
+    modifier: Modifier = Modifier,
+    dot: Color? = null,
+    onClick: () -> Unit,
+) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    Column(
+        modifier.clip(RoundedCornerShape(14.dp)).clickable {
+            Haptics.tap(ctx); onClick()
+        }.padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box {
+            Icon(icon, t.text, 22.dp)
+            if (dot != null) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-2).dp)
+                        .size(6.dp).clip(CircleShape).background(dot)
+                )
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(label, color = t.text2, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ProcessingBento(card: Card, t: Tones, onOpen: () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape)
+            .clickable(onClick = onOpen).padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Pulse(t.amber, 7.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "CAPTURA EN PROCESO • IA", color = t.amber, fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, modifier = Modifier.weight(1f)
+            )
+            Text(
+                "SEGUNDO PLANO", color = t.text3, fontFamily = FontFamily.Monospace,
+                fontSize = 8.sp, letterSpacing = 0.8.sp
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(54.dp).clip(RoundedCornerShape(12.dp)).background(t.card2),
+                contentAlignment = Alignment.Center
+            ) {
+                val file = card.file
+                if (card.type == TYPE_IMAGE && file != null) {
+                    CaptureImage(file, 240, Modifier.fillMaxSize())
+                } else {
+                    Icon(if (card.type == TYPE_VOICE) Ico.Mic else Ico.Note, t.text2, 20.dp)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    card.displayTitle, color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    when {
+                        card.status == Status.PENDING -> "En cola para analizar con IA…"
+                        card.type == TYPE_IMAGE -> "Analizando la imagen con IA…"
+                        card.type == TYPE_VOICE -> "Transcribiendo y resumiendo el audio…"
+                        else -> "Analizando el texto con IA…"
+                    },
+                    color = t.text3, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().height(2.dp),
+            color = t.amber, trackColor = t.border
+        )
+    }
+}
+
+@Composable
+private fun RecentBentoCard(card: Card, collections: List<String>, onClick: () -> Unit) {
+    val t = LocalTones.current
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape)
+            .clickable(onClick = onClick).padding(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Box(
+                Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)).background(t.card2),
+                contentAlignment = Alignment.Center
+            ) {
+                val file = card.file
+                if (card.type == TYPE_IMAGE && file != null) {
+                    CaptureImage(file, 240, Modifier.fillMaxSize())
+                } else {
+                    Icon(recentIcon(card), t.text2, 18.dp)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        cardStatus(card), color = cardStatusColor(card, t),
+                        fontFamily = FontFamily.Monospace, fontSize = 9.sp,
+                        letterSpacing = 1.sp, fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(timeLabel(card.created), color = t.text3, fontSize = 10.sp)
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    card.displayTitle, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 20.sp
+                )
+                val body = card.summary.ifBlank { if (card.type == TYPE_NOTE) card.note else "" }
+                if (body.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        body, color = t.text2, fontSize = 12.sp, lineHeight = 17.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        val labels = (card.tags.take(3) + collections.take(2)).distinct().take(4)
+        if (labels.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                labels.forEach { RecentChip(it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentChip(text: String) {
+    val t = LocalTones.current
+    Box(
+        Modifier.clip(RoundedCornerShape(50)).background(t.chip)
+            .border(1.dp, t.border, RoundedCornerShape(50))
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+    ) {
+        Text(text, color = t.text2, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private fun recentIcon(card: Card): Ico = when (card.type) {
+    TYPE_VOICE -> Ico.Mic
+    TYPE_IMAGE -> Ico.Image
+    else -> Ico.Note
+}
+
+private fun cardStatus(card: Card): String = when (card.status) {
+    Status.DONE -> "COMPLETO"
+    Status.UPDATING -> "ACTUALIZANDO"
+    Status.PROCESSING -> "ANALIZANDO"
+    Status.PENDING -> "EN COLA"
+    Status.FAILED -> "ERROR"
+    Status.OFFLINE -> "SIN CONEXIÓN"
+    Status.NO_KEY, Status.OFF -> "SIN ANALIZAR"
+    else -> "LISTO"
+}
+
+private fun cardStatusColor(card: Card, t: Tones): Color = when (card.status) {
+    Status.FAILED -> Palette.Red
+    Status.PENDING, Status.PROCESSING, Status.UPDATING -> t.amber
+    else -> t.text3
 }
 
 @Composable
@@ -290,7 +776,7 @@ private fun SuggestionBanner(card: Card, nav: Nav) {
     val repo = App.instance.repo
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(t.card).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Ico.Sparkle, Palette.Yellow, 16.dp)
+            Icon(Ico.Sparkle, t.amber, 16.dp)
             Spacer(Modifier.width(6.dp))
             SectionLabel("Sugerido")
         }
@@ -558,7 +1044,7 @@ private fun ItemRow(item: PlanItem, onEdit: () -> Unit) {
         if (item.kind == "task") {
             Checkbox(item.done, { repo.updateItem(item.copy(done = it)); if (it) Reminders.cancel(ctx, item.id) else Reminders.schedule(ctx, item.copy(done = false)) })
         } else {
-            Box(Modifier.padding(14.dp).size(10.dp).clip(CircleShape).background(if (item.done) t.text3 else Palette.Red))
+            Box(Modifier.padding(14.dp).size(10.dp).clip(CircleShape).background(if (item.done) t.text3 else t.amber))
         }
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
             Text(item.title, color = t.text, fontSize = 15.sp, textDecoration = if (item.done) TextDecoration.LineThrough else null, maxLines = 2, overflow = TextOverflow.Ellipsis)

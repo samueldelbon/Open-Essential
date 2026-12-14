@@ -284,7 +284,7 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
 
             // ---------------- Look ----------------
             Group("Pantalla") {
-                Choice("Tema", theme.toString(), listOf("0" to "Seguir al sistema", "1" to "Claro", "2" to "Oscuro")) { theme = it.toInt(); s.theme = theme; onTheme(theme) }
+                Choice("Tema", theme.toString(), listOf("0" to "Sistema", "1" to "Claro", "2" to "Oscuro")) { theme = it.toInt(); s.theme = theme; onTheme(theme) }
                 Toggle("Mostrar filtros en la biblioteca", "Filtros de Capturas de pantalla, Voz y Notas encima de tus capturas.", filters) { filters = it; s.showFilters = it }
             }
 
@@ -331,7 +331,7 @@ private fun Toggle(title: String, sub: String?, value: Boolean, onChange: (Boole
             sub?.let { Text(it, color = t.text3, fontSize = 12.sp) }
         }
         Spacer(Modifier.width(10.dp))
-        Switch(value, change, colors = SwitchDefaults.colors(checkedTrackColor = Palette.Red, checkedThumbColor = androidx.compose.ui.graphics.Color.White))
+        Switch(value, change, colors = SwitchDefaults.colors(checkedTrackColor = t.text, checkedThumbColor = t.bg))
     }
 }
 

@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
@@ -56,6 +57,16 @@ class MainActivity : ComponentActivity() {
         handle(intent)
         setContent {
             SpaceTheme(themeMode) {
+                // The chosen theme (not only the system's) decides the status/navigation bar icons,
+                // so dark icons never sit on the OLED black page and vice versa.
+                val dark = when (themeMode) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
+                SideEffect {
+                    val controller = androidx.core.view.WindowCompat.getInsetsController(
+                        this@MainActivity.window, this@MainActivity.window.decorView
+                    )
+                    controller.isAppearanceLightStatusBars = !dark
+                    controller.isAppearanceLightNavigationBars = !dark
+                }
                 val t = LocalTones.current
                 BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
                 Box(Modifier.fillMaxSize().background(t.bg)) {

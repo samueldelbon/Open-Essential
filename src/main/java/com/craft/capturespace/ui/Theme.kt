@@ -21,14 +21,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Accent colours read from the original's colour table (see MECHANICS.md). */
+/**
+ * Semantic accents. Red is reserved for active audio recording, critical alerts and the active
+ * tab indicator. Amber is reserved for active AI work, smart suggestions and the "Mi Día" state.
+ */
 object Palette {
-    val Red = Color(0xFFD71921)     // button_delete, cell_mediaplayer_color, accent
-    val Yellow = Color(0xFFFFC700)  // essential_yellow
-    val YellowTint = Color(0x19FFC700) // detail_hint_bg_color
-    val Blue = Color(0xFF4C94EB)    // content_accent_3
-    val InputBar = Color(0xFF323232) // input_bar_bg_color
-    val InputText = Color(0xFFF2F2F2) // input_bar_text_color
+    val Red = Color(0xFFD71921)        // Nothing red
+    val Amber = Color(0xFFF5C400)      // amber on dark surfaces
+    val AmberLight = Color(0xFFD99B00) // amber on light surfaces
+    val Yellow = Amber                 // kept for existing callers
+    val YellowTint = Color(0x1AF5C400) // soft amber wash
+    val Blue = Color(0xFF4C94EB)       // links and map coordinates
+    val InputBar = Color(0xFF323232)
+    val InputText = Color(0xFFF2F2F2)
 }
 
 /** Timings read from the original's integer resources (base.apk, 2.2.0). */
@@ -65,20 +70,28 @@ data class Tones(
     val text3: Color,
     val divider: Color,
     val chip: Color,
+    /** Hairline used by the Bento cards (1 dp). */
+    val border: Color,
+    /** Semantic amber for this theme: AI work, suggestions and "Mi Día". */
+    val amber: Color,
 )
 
+/** High-contrast light theme: #F5F5F5 page, white cards and #E0E0E0 hairlines. */
 val LightTones = Tones(
     dark = false,
-    bg = Color(0xFFF2F2F2), card = Color(0xFFFFFFFF), card2 = Color(0xFFE8E8E8),
-    text = Color(0xFF1C1C1C), text2 = Color(0xFF4A4A4A), text3 = Color(0xFF777777),
-    divider = Color(0xFFDDDDDD), chip = Color(0xFFE4E4E4),
+    bg = Color(0xFFF5F5F5), card = Color(0xFFFFFFFF), card2 = Color(0xFFEFEFEF),
+    text = Color(0xFF111111), text2 = Color(0xFF3D3D3D), text3 = Color(0xFF6B6B6B),
+    divider = Color(0xFFE0E0E0), chip = Color(0xFFEDEDED),
+    border = Color(0xFFE0E0E0), amber = Palette.AmberLight,
 )
 
+/** OLED dark theme: true black page, #121212 cards and #262626 hairlines. */
 val DarkTones = Tones(
     dark = true,
-    bg = Color(0xFF000000), card = Color(0xFF1B1B1B), card2 = Color(0xFF262626),
-    text = Color(0xFFF2F2F2), text2 = Color(0xFFBDBDBD), text3 = Color(0xFF8A8A8A),
-    divider = Color(0xFF2C2C2C), chip = Color(0xFF2A2A2A),
+    bg = Color(0xFF000000), card = Color(0xFF121212), card2 = Color(0xFF1C1C1C),
+    text = Color(0xFFFFFFFF), text2 = Color(0xFFCFCFCF), text3 = Color(0xFF8A8A8A),
+    divider = Color(0xFF262626), chip = Color(0xFF1A1A1A),
+    border = Color(0xFF262626), amber = Palette.Amber,
 )
 
 val LocalTones = staticCompositionLocalOf { LightTones }
@@ -94,23 +107,27 @@ fun SpaceTheme(mode: Int, content: @Composable () -> Unit) {
     val scheme = if (dark) darkColorScheme(
         primary = t.text, onPrimary = t.bg, background = t.bg, onBackground = t.text,
         surface = t.card, onSurface = t.text, surfaceVariant = t.card2, onSurfaceVariant = t.text2,
-        error = Palette.Red, outline = t.divider, surfaceContainerHigh = t.card, surfaceContainer = t.card,
+        error = Palette.Red, outline = t.border, outlineVariant = t.border,
+        surfaceContainerHigh = t.card, surfaceContainer = t.card,
     ) else lightColorScheme(
         primary = t.text, onPrimary = t.bg, background = t.bg, onBackground = t.text,
         surface = t.card, onSurface = t.text, surfaceVariant = t.card2, onSurfaceVariant = t.text2,
-        error = Palette.Red, outline = t.divider, surfaceContainerHigh = t.card, surfaceContainer = t.card,
+        error = Palette.Red, outline = t.border, outlineVariant = t.border,
+        surfaceContainerHigh = t.card, surfaceContainer = t.card,
     )
     val f = FontFamily.SansSerif
+    // Headings and labels use a technical monospaced face with wide tracking; body text stays sans.
+    val mono = FontFamily.Monospace
     val type = Typography(
-        headlineSmall = TextStyle(fontFamily = f, fontWeight = FontWeight.Medium, fontSize = 24.sp, lineHeight = 30.sp),
-        titleLarge = TextStyle(fontFamily = f, fontWeight = FontWeight.Medium, fontSize = 20.sp, lineHeight = 26.sp),
+        headlineSmall = TextStyle(fontFamily = mono, fontWeight = FontWeight.Medium, fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = 1.4.sp),
+        titleLarge = TextStyle(fontFamily = mono, fontWeight = FontWeight.Medium, fontSize = 20.sp, lineHeight = 26.sp, letterSpacing = 1.sp),
         titleMedium = TextStyle(fontFamily = f, fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 22.sp),
         bodyLarge = TextStyle(fontFamily = f, fontSize = 16.sp, lineHeight = 23.sp),
         bodyMedium = TextStyle(fontFamily = f, fontSize = 14.sp, lineHeight = 20.sp),
         bodySmall = TextStyle(fontFamily = f, fontSize = 12.sp, lineHeight = 16.sp),
-        labelLarge = TextStyle(fontFamily = f, fontWeight = FontWeight.Medium, fontSize = 14.sp),
-        labelMedium = TextStyle(fontFamily = f, fontSize = 12.sp, letterSpacing = 0.6.sp),
-        labelSmall = TextStyle(fontFamily = f, fontSize = 11.sp, letterSpacing = 1.sp),
+        labelLarge = TextStyle(fontFamily = mono, fontWeight = FontWeight.Medium, fontSize = 14.sp, letterSpacing = 0.8.sp),
+        labelMedium = TextStyle(fontFamily = mono, fontSize = 12.sp, letterSpacing = 1.2.sp),
+        labelSmall = TextStyle(fontFamily = mono, fontSize = 11.sp, letterSpacing = 1.6.sp),
     )
     CompositionLocalProvider(LocalTones provides t) {
         MaterialTheme(colorScheme = scheme, typography = type, content = content)

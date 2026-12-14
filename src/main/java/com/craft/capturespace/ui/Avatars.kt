@@ -76,7 +76,7 @@ fun AvatarPicker() {
     val t = LocalTones.current
     val chosen = Avatars.current.value
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        val ring = { on: Boolean -> if (on) Modifier.border(3.dp, Palette.Red, CircleShape) else Modifier.border(1.dp, t.chip, CircleShape) }
+        val ring = { on: Boolean -> if (on) Modifier.border(3.dp, t.text, CircleShape) else Modifier.border(1.dp, t.chip, CircleShape) }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 Modifier.size(56.dp).then(ring(chosen == "none")).padding(4.dp).clip(CircleShape).background(t.chip)

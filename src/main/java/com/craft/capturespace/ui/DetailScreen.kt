@@ -163,7 +163,7 @@ fun DetailScreen(nav: Nav, id: Long) {
                     if (!items.isNullOrEmpty()) Block("Sugerencias") {
                         items!!.forEach { it2 ->
                             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(if (it2.kind == "event") Palette.Red else t.text2))
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(if (it2.kind == "event") t.amber else t.text2))
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(it2.title, color = t.text, fontSize = 14.sp)
@@ -380,7 +380,7 @@ private fun Player(path: String, durationMs: Long, marks: List<Long>, onTranscri
                 Box(Modifier.fillMaxWidth().height(2.dp).background(t.divider))
                 Box(Modifier.width(w * frac).height(2.dp).background(t.text))
                 if (total > 0) marks.forEach { m ->
-                    Box(Modifier.offset(x = w * (m.toFloat() / total).coerceIn(0f, 1f)).size(width = 3.dp, height = 10.dp).background(Palette.Red))
+                    Box(Modifier.offset(x = w * (m.toFloat() / total).coerceIn(0f, 1f)).size(width = 3.dp, height = 10.dp).background(t.text2))
                 }
                 Slider(
                     value = frac,
@@ -461,7 +461,7 @@ private fun LinkBlock(card: Card, l: com.craft.capturespace.data.Meta.Link) {
             Text(l.url, color = t.text2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             when {
                 l.state == "fetching" -> Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Pulse(); Spacer(Modifier.width(8.dp)); Text("Obteniendo la vista previa pública…", color = t.text2, fontSize = 13.sp)
+                    Pulse(t.text3); Spacer(Modifier.width(8.dp)); Text("Obteniendo la vista previa pública…", color = t.text2, fontSize = 13.sp)
                 }
                 l.failed -> {
                     Text(l.message ?: "Vista previa no disponible.", color = t.text2, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))

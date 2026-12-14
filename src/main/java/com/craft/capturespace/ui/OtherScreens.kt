@@ -87,7 +87,7 @@ fun SearchScreen(nav: Nav) {
                 r.answer?.let { a ->
                     item {
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(t.card).padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) { Icon(Ico.Sparkle, Palette.Yellow, 16.dp); Spacer(Modifier.width(6.dp)); SectionLabel("Respuesta") }
+                            Row(verticalAlignment = Alignment.CenterVertically) { Icon(Ico.Sparkle, t.amber, 16.dp); Spacer(Modifier.width(6.dp)); SectionLabel("Respuesta") }
                             Spacer(Modifier.height(8.dp))
                             Text(a, color = t.text, fontSize = 15.sp, lineHeight = 22.sp)
                             Spacer(Modifier.height(10.dp))
@@ -276,7 +276,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
         Spacer(Modifier.height(40.dp))
         // The dot heading is sized to the screen so no line is cut off at the right edge.
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val lines = listOf("BIENVENIDO A" to t.text, "OPEN" to Palette.Red, "ESSENTIAL" to Palette.Red)
+            val lines = listOf("BIENVENIDO A" to t.text, "OPEN" to t.text, "ESSENTIAL" to t.text3)
             val cols = lines.maxOf { it.first.length * 6 - 1 }
             val step = minOf(maxWidth / cols, 5.3.dp)
             Column(verticalArrangement = Arrangement.spacedBy(step * 1.6f)) {

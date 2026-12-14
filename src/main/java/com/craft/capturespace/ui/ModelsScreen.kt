@@ -14,7 +14,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -69,7 +68,7 @@ fun ModelsScreen(nav: Nav) {
                     Text("Descargar solo por Wi-Fi", color = t.text)
                     Text("Desactívalo para usar datos móviles.", color = t.text3, fontSize = 12.sp)
                 }
-                Switch(wifiOnly, { wifiOnly = it; s.modelsWifiOnly = it }, colors = SwitchDefaults.colors(checkedTrackColor = Palette.Red, checkedThumbColor = Color.White))
+                Switch(wifiOnly, { wifiOnly = it; s.modelsWifiOnly = it }, colors = SwitchDefaults.colors(checkedTrackColor = t.text, checkedThumbColor = t.bg))
             }
             Spacer(Modifier.height(12.dp))
             Models.ALL.forEach { ModelRow(it); Spacer(Modifier.height(10.dp)) }

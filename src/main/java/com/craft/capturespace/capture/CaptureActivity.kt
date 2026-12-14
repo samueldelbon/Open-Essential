@@ -53,11 +53,11 @@ class CaptureActivity : ComponentActivity() {
     private var photoFile: File? = null
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) Recording.start(this) else { toast("Microphone permission is needed to record"); mode = "menu" }
+        if (ok) Recording.start(this) else { toast("Se necesita permiso de micrófono para grabar"); mode = "menu" }
     }
     /** Asked from the photo screen's mic; recording starts on the next hold, not now. */
     private val micPermission2 = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (!ok) toast("Microphone permission is needed for a voice note")
+        if (!ok) toast("Se necesita permiso de micrófono para una nota de voz")
     }
     private val takePhoto =registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val f = photoFile
@@ -69,7 +69,7 @@ class CaptureActivity : ComponentActivity() {
         if (uri == null) { mode = "menu"; return@registerForActivityResult }
         val ctx = applicationContext
         App.instance.scope.launch { Importer.imageUri(ctx, uri) }
-        toast("Saved to Open Essential"); finish()
+        toast("Guardado en Open Essential"); finish()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -134,7 +134,7 @@ class CaptureActivity : ComponentActivity() {
         val f = App.instance.repo.newFile("jpg")
         photoFile = f
         val uri = FileProvider.getUriForFile(this, "com.craft.capturespace.files", f)
-        try { takePhoto.launch(uri) } catch (e: Exception) { toast("No camera app found"); mode = "menu" }
+        try { takePhoto.launch(uri) } catch (e: Exception) { toast("No se encontró ninguna aplicación de cámara"); mode = "menu" }
     }
 
     private fun toast(s: String) = Toast.makeText(applicationContext, s, Toast.LENGTH_SHORT).show()
@@ -164,22 +164,22 @@ class CaptureActivity : ComponentActivity() {
     private fun MenuPanel() {
         val t = LocalTones.current
         Row(verticalAlignment = Alignment.CenterVertically) {
-            DotText("CAPTURE", dot = 3.dp)
+            DotText("CAPTURAR", dot = 3.dp)
             Spacer(Modifier.weight(1f))
-            Text("Open space", color = t.text2, fontSize = 13.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+            Text("Abrir espacio", color = t.text2, fontSize = 13.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
                 startActivity(Intent(this@CaptureActivity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); finish()
             }.padding(8.dp))
         }
         Spacer(Modifier.height(18.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Big(Ico.Screen, "Screen", Modifier.weight(1f)) { start("screenshot") }
-            Big(Ico.Mic, "Voice", Modifier.weight(1f)) { start("voice") }
-            Big(Ico.Note, "Note", Modifier.weight(1f)) { start("note") }
+            Big(Ico.Screen, "Pantalla", Modifier.weight(1f)) { start("screenshot") }
+            Big(Ico.Mic, "Voz", Modifier.weight(1f)) { start("voice") }
+            Big(Ico.Note, "Nota", Modifier.weight(1f)) { start("note") }
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Big(Ico.Camera, "Take photo", Modifier.weight(1f)) { start("photo") }
-            Big(Ico.Image, "From photos", Modifier.weight(1f)) { start("gallery") }
+            Big(Ico.Camera, "Hacer foto", Modifier.weight(1f)) { start("photo") }
+            Big(Ico.Image, "Desde fotos", Modifier.weight(1f)) { start("gallery") }
         }
     }
 
@@ -229,7 +229,7 @@ class CaptureActivity : ComponentActivity() {
             Importer.imageFile(this@CaptureActivity, f, text.trim(), audio = v?.first, audioMs = v?.second ?: 0)
             scope.launch {
                 shown.animateTo(0f, androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing))
-                toast("Saved to Open Essential"); finish()
+                toast("Guardado en Open Essential"); finish()
             }
         }
         val micGranted = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
@@ -242,7 +242,7 @@ class CaptureActivity : ComponentActivity() {
         ) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (bmp != null) androidx.compose.foundation.Image(
-                    bmp, contentDescription = "Photo just taken",
+                    bmp, contentDescription = "Foto recién tomada",
                     modifier = Modifier.fillMaxWidth(0.8f).aspectRatio(bmp.width.toFloat() / bmp.height)
                         .graphicsLayer {
                             val s = if (leaving) 0.55f + 0.45f * p else 1.06f - 0.06f * p
@@ -275,7 +275,7 @@ class CaptureActivity : ComponentActivity() {
                             while (!Recording.active && waited < 1500) { delay(50); waited += 50 }
                             voice = if (Recording.active) Recording.stopToFile(this@CaptureActivity) else { Recording.cancel(this@CaptureActivity); null }
                             holding = false
-                            if (voice == null) toast("Hold the mic while you talk")
+                            if (voice == null) toast("Mantén el micrófono mientras hablas")
                         })
                     },
                     contentAlignment = Alignment.Center
@@ -284,8 +284,8 @@ class CaptureActivity : ComponentActivity() {
                     when {
                         holding -> LiveWave(ink, Modifier.fillMaxWidth().height(20.dp))
                         voice != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Voice note " + durationLabel(voice!!.second), color = Palette.InputText, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                            Text("Remove", color = Palette.InputText.copy(alpha = 0.7f), fontSize = 13.sp,
+                            Text("Nota de voz " + durationLabel(voice!!.second), color = Palette.InputText, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            Text("Quitar", color = Palette.InputText.copy(alpha = 0.7f), fontSize = 13.sp,
                                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable { voice?.first?.delete(); voice = null }.padding(6.dp))
                         }
                         else -> {
@@ -307,7 +307,7 @@ class CaptureActivity : ComponentActivity() {
                 ) { Text("→", color = ink, fontSize = 20.sp, fontWeight = FontWeight.Medium) }
             }
             Spacer(Modifier.height(8.dp))
-            Text(if (holding) "Release to keep the voice note" else "Hold the mic to talk · Discard photo",
+            Text(if (holding) "Suelta para guardar la nota de voz" else "Mantén el micrófono para hablar · Descartar foto",
                 color = Color(0xFFAAAAAA), fontSize = 13.sp,
                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !holding && !leaving) {
                     voice?.first?.delete(); f.delete(); finish()
@@ -368,7 +368,7 @@ class CaptureActivity : ComponentActivity() {
             Box(
                 Modifier.size(44.dp).clip(CircleShape).background(if (text.isNotBlank()) Palette.Red else Palette.Red.copy(alpha = 0.4f))
                     .clickable(enabled = text.isNotBlank()) {
-                        if (Importer.note(this@CaptureActivity, text) != null) toast("Saved to Open Essential")
+                        if (Importer.note(this@CaptureActivity, text) != null) toast("Guardado en Open Essential")
                         finish()
                     },
                 contentAlignment = Alignment.Center
@@ -413,28 +413,28 @@ class CaptureActivity : ComponentActivity() {
                     } else drawCircle(ink, 0.9.dp.toPx(), androidx.compose.ui.geometry.Offset(x, mid))
                 }
             }
-            else Text("Starting…", color = ink, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            else Text("Iniciando…", color = ink, fontSize = 14.sp, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(12.dp))
             Text("%02d:%02d".format(elapsed / 60000, (elapsed / 1000) % 60), color = ink, fontSize = 13.sp)
         }
         Spacer(Modifier.height(12.dp))
         Text(
-            "Press volume-down once (or the flag) when you hear something important to mark a key moment.",
+            "Pulsa una vez bajar volumen (o la bandera) cuando oigas algo importante para marcar un momento clave.",
             fontSize = 12.sp, color = t.text3
         )
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = Recording.note, onValueChange = { Recording.note = it },
             modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp),
-            placeholder = { Text("Take note") }, shape = RoundedCornerShape(16.dp),
+            placeholder = { Text("Escribe una nota") }, shape = RoundedCornerShape(16.dp),
         )
         if (Recording.marks.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Text("Key moments: " + Recording.marks.joinToString("  ") { durationLabel(it) }, fontSize = 12.sp, color = t.text2)
+            Text("Momentos clave: " + Recording.marks.joinToString("  ") { durationLabel(it) }, fontSize = 12.sp, color = t.text2)
         }
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Pill("Discard", { Recording.cancel(this@CaptureActivity); finish() }, filled = false)
+            Pill("Descartar", { Recording.cancel(this@CaptureActivity); finish() }, filled = false)
             Spacer(Modifier.weight(1f))
             Box(
                 Modifier.size(52.dp).clip(CircleShape).background(t.card).clickable(enabled = Recording.active) { Recording.mark() },
@@ -444,7 +444,7 @@ class CaptureActivity : ComponentActivity() {
             Box(
                 Modifier.size(64.dp).clip(CircleShape).background(Palette.Red).clickable(enabled = Recording.active) {
                     val id = Recording.stopAndSave(this@CaptureActivity)
-                    toast(if (id != null) "Saved to Open Essential" else "No audio detected")
+                    toast(if (id != null) "Guardado en Open Essential" else "No se detectó audio")
                     finish()
                 },
                 contentAlignment = Alignment.Center
@@ -455,18 +455,18 @@ class CaptureActivity : ComponentActivity() {
     @Composable
     private fun ServicePanel() {
         val t = LocalTones.current
-        Text("Turn on the capture buttons", fontWeight = FontWeight.Medium, fontSize = 18.sp, color = t.text)
+        Text("Activa los botones de captura", fontWeight = FontWeight.Medium, fontSize = 18.sp, color = t.text)
         Spacer(Modifier.height(8.dp))
         Text(
-            if (Build.VERSION.SDK_INT < 30) "Capturing the screen directly needs Android 11 or later. Take a screenshot as usual and share it to Open Essential instead."
+            if (Build.VERSION.SDK_INT < 30) "Capturar la pantalla directamente necesita Android 11 o posterior. Haz una captura como siempre y compártela con Open Essential."
             else com.craft.capturespace.ui.A11Y_DISCLOSURE,
             fontSize = 14.sp, color = t.text2
         )
         Spacer(Modifier.height(16.dp))
         Row {
-            Pill("Not now", { finish() }, filled = false)
+            Pill("Ahora no", { finish() }, filled = false)
             Spacer(Modifier.weight(1f))
-            if (Build.VERSION.SDK_INT >= 30) Pill("Agree and open settings", {
+            if (Build.VERSION.SDK_INT >= 30) Pill("Aceptar y abrir ajustes", {
                 startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); finish()
             })
         }
