@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -159,7 +160,16 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                 }, Modifier.fillMaxWidth(), filled = false, enabled = !testingCloud)
 
                 Spacer(Modifier.height(8.dp))
-                ConnectionStatusCard(geminiStatus, groqStatus, openrouterStatus)
+                val statusesNow = mapOf(
+                    CloudPrefs.GEMINI.id to geminiStatus,
+                    CloudPrefs.GROQ.id to groqStatus,
+                    CloudPrefs.OPENROUTER.id to openrouterStatus,
+                )
+                val activeFallbackId = if (cloudProvider == CloudPrefs.AUTO) {
+                    CloudPrefs.PROVIDERS.filter { cloud.hasKey(it) }.drop(1)
+                        .firstOrNull { friendlyConnectionStatus(statusesNow[it.id].orEmpty()).startsWith("Conectado") }?.id
+                } else null
+                ConnectionStatusCard(geminiStatus, groqStatus, openrouterStatus, activeFallbackId)
 
                 CloudKeyField(
                     provider = CloudPrefs.GEMINI,
@@ -285,7 +295,7 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
             // ---------------- Look ----------------
             Group("Pantalla") {
                 Choice("Tema", theme.toString(), listOf("0" to "Sistema", "1" to "Claro", "2" to "Oscuro")) { theme = it.toInt(); s.theme = theme; onTheme(theme) }
-                Toggle("Mostrar filtros en la biblioteca", "Filtros de Capturas de pantalla, Voz y Notas encima de tus capturas.", filters) { filters = it; s.showFilters = it }
+                Toggle("Mostrar filtros en la biblioteca", "Filtros de Capturas de pantalla, Voz, Notas y Enlaces encima de tus capturas.", filters) { filters = it; s.showFilters = it }
             }
 
             // ---------------- Storage ----------------
@@ -353,28 +363,53 @@ private fun Choice(title: String, value: String, options: List<Pair<String, Stri
 }
 
 @Composable
-private fun ConnectionStatusCard(gemini: String, groq: String, openrouter: String) {
+private fun ConnectionStatusCard(gemini: String, groq: String, openrouter: String, activeFallbackId: String? = null) {
     val t = LocalTones.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.card2).padding(12.dp),
     ) {
-        ProviderStatusRow("Gemini", gemini, t.text2, t.text3)
-        ProviderStatusRow("Groq", groq, t.text2, t.text3)
-        ProviderStatusRow("OpenRouter", openrouter, t.text2, t.text3)
+        ProviderStatusRow("Gemini", gemini, t.text2, t.text3, activeFallbackId == CloudPrefs.GEMINI.id)
+        ProviderStatusRow("Groq", groq, t.text2, t.text3, activeFallbackId == CloudPrefs.GROQ.id)
+        ProviderStatusRow("OpenRouter", openrouter, t.text2, t.text3, activeFallbackId == CloudPrefs.OPENROUTER.id)
     }
 }
 
+private fun friendlyConnectionStatus(status: String): String = status
+    .replace(Regex("""HTTP\s*503\b"""), "503: Servidor ocupado, reintenta")
+    .replace(Regex("""HTTP\s*429\b"""), "429: Límite de cuota alcanzado")
+
 @Composable
-private fun ProviderStatusRow(label: String, status: String, labelColor: Color, neutralColor: Color) {
-    val value = status.ifBlank { "Sin comprobar" }
+private fun ProviderStatusRow(
+    label: String,
+    status: String,
+    labelColor: Color,
+    neutralColor: Color,
+    highlightGreen: Boolean = false,
+) {
+    val value = friendlyConnectionStatus(status.ifBlank { "Sin comprobar" })
     val color = when {
-        value.startsWith("Conectado") -> StatusGreen
+        highlightGreen || value.startsWith("Conectado") -> StatusGreen
         value.startsWith("Desconectado") -> Palette.Red
         else -> neutralColor
     }
-    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("$label: ", color = labelColor, fontSize = 12.sp)
+    val rowModifier = if (highlightGreen) {
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .background(StatusGreen.copy(alpha = 0.14f))
+            .padding(horizontal = 8.dp, vertical = 5.dp)
+    } else {
+        Modifier.fillMaxWidth().padding(vertical = 3.dp)
+    }
+    Row(rowModifier, verticalAlignment = Alignment.CenterVertically) {
+        Text("$label: ", color = if (highlightGreen) StatusGreen else labelColor, fontSize = 12.sp, fontWeight = if (highlightGreen) FontWeight.Medium else FontWeight.Normal)
         Text(value, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        if (highlightGreen) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "RESPALDO ACTIVO", color = StatusGreen, fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp, letterSpacing = 0.8.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
     }
 }
 

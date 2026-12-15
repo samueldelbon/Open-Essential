@@ -325,12 +325,9 @@ private fun BentoHeader(onOpenDay: () -> Unit) {
             fontSize = 17.sp, letterSpacing = 3.sp, maxLines = 1
         )
         Spacer(Modifier.height(7.dp))
-        // The whole line, chip included, opens the day's summary.
+        // Each part has its own small clickable area and bounded ripple, instead of lighting up the row.
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(50))
-                .clickable(onClickLabel = "Abrir el resumen del día") {
-                    Haptics.tap(ctx); onOpenDay()
-                }.padding(vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -338,19 +335,25 @@ private fun BentoHeader(onOpenDay: () -> Unit) {
                 color = t.text3, fontFamily = FontFamily.Monospace,
                 fontSize = 9.sp, letterSpacing = 1.1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClickLabel = "Abrir el resumen del día") {
+                        Haptics.tap(ctx); onOpenDay()
+                    }
+                    .padding(horizontal = 4.dp, vertical = 5.dp)
             )
-            Spacer(Modifier.width(10.dp))
-            DayPill()
+            Spacer(Modifier.width(6.dp))
+            DayPill(onClick = { Haptics.tap(ctx); onOpenDay() })
         }
     }
 }
 
 @Composable
-private fun DayPill() {
+private fun DayPill(onClick: () -> Unit) {
     val t = LocalTones.current
     val shape = RoundedCornerShape(50)
     Row(
         Modifier.clip(shape).background(t.card).border(1.dp, t.border, shape)
+            .clickable(onClickLabel = "Abrir el resumen del día", onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -833,7 +836,8 @@ private fun LibraryTab(nav: Nav) {
     val shown = when (filter) {
         "image" -> list.filter { it.type == TYPE_IMAGE }
         "voice" -> list.filter { it.type == TYPE_VOICE }
-        "note" -> list.filter { it.type == TYPE_NOTE }
+        "note" -> list.filter { it.type == TYPE_NOTE && com.craft.capturespace.data.Meta.link(it.meta) == null }
+        "link" -> list.filter { com.craft.capturespace.data.Meta.link(it.meta) != null }
         else -> list
     }
     val suggestion = list.firstOrNull { it.suggestion != null }
@@ -860,6 +864,7 @@ private fun LibraryTab(nav: Nav) {
                 Chip("Imágenes", filter == "image") { filter = "image" }
                 Chip("Voz", filter == "voice") { filter = "voice" }
                 Chip("Notas", filter == "note") { filter = "note" }
+                Chip("Enlaces", filter == "link") { filter = "link" }
             }
         }
         if (list.isEmpty()) {
@@ -958,7 +963,8 @@ private fun LibraryMonthBar(cards: List<Card>) {
     val parts = listOf(
         month.count { it.type == TYPE_IMAGE } to ("FOTO" to "FOTOS"),
         month.count { it.type == TYPE_VOICE } to ("AUDIO" to "AUDIOS"),
-        month.count { it.type == TYPE_NOTE } to ("NOTA" to "NOTAS"),
+        month.count { it.type == TYPE_NOTE && com.craft.capturespace.data.Meta.link(it.meta) == null } to ("NOTA" to "NOTAS"),
+        month.count { com.craft.capturespace.data.Meta.link(it.meta) != null } to ("ENLACE" to "ENLACES"),
     ).filter { it.first > 0 }.map { (n, words) -> "$n ${if (n == 1) words.first else words.second}" }
     val line = if (parts.isEmpty()) "SIN CAPTURAS ESTE MES" else parts.joinToString(" · ") + " ESTE MES"
     val shape = RoundedCornerShape(10.dp)
@@ -1102,8 +1108,17 @@ private fun LibraryCaptureTile(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         noteExcerpt(card), color = t.text, fontSize = 10.sp, lineHeight = 13.sp,
-                        maxLines = 4, overflow = TextOverflow.Ellipsis
+                        maxLines = if (link != null) 3 else 4, overflow = TextOverflow.Ellipsis
                     )
+                    if (link != null) {
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            link.host, color = t.text3, fontFamily = FontFamily.Monospace,
+                            fontSize = 8.sp, letterSpacing = 0.4.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }

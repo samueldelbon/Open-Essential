@@ -168,11 +168,18 @@ object CloudAi {
             )
             when {
                 reply.code !in 200..299 -> {
-                    // A 404 from Groq usually means a wrong base URL: show what the API answered.
-                    val detail = if (p.id == CloudPrefs.GROQ.id && reply.code == 404) {
-                        reply.body.replace(Regex("\\s+"), " ").trim().take(120)
-                    } else ""
-                    "Desconectado (HTTP ${reply.code}" + (if (detail.isNotBlank()) ": $detail" else "") + ")"
+                    val reason = when (reply.code) {
+                        429 -> "429: Límite de cuota alcanzado"
+                        503 -> "503: Servidor ocupado, reintenta"
+                        else -> {
+                            // A 404 from Groq usually means a wrong base URL: show what the API answered.
+                            val detail = if (p.id == CloudPrefs.GROQ.id && reply.code == 404) {
+                                reply.body.replace(Regex("\\s+"), " ").trim().take(120)
+                            } else ""
+                            "HTTP ${reply.code}" + (if (detail.isNotBlank()) ": $detail" else "")
+                        }
+                    }
+                    "Desconectado ($reason)"
                 }
                 parseReply(reply.body).isNullOrBlank() -> "Desconectado (respuesta vacía)"
                 else -> "Conectado"
@@ -238,8 +245,17 @@ object CloudAi {
     ): String? {
         val reply = post(p, systemPrompt, userContent, readTimeoutMs, json = json, maxTokens = maxTokens)
         if (reply.code !in 200..299) {
-            val detail = reply.body.replace(Regex("\\s+"), " ").trim().take(160)
-            prefs.lastStatus = "Error ${p.label} HTTP ${reply.code}" + (if (detail.isNotBlank()) ": $detail" else "")
+            val reason = when (reply.code) {
+                429 -> "429: Límite de cuota alcanzado"
+                503 -> "503: Servidor ocupado, reintenta"
+                else -> null
+            }
+            if (reason != null) {
+                prefs.lastStatus = "Error ${p.label}: $reason"
+            } else {
+                val detail = reply.body.replace(Regex("\\s+"), " ").trim().take(160)
+                prefs.lastStatus = "Error ${p.label} HTTP ${reply.code}" + (if (detail.isNotBlank()) ": $detail" else "")
+            }
             Log.w(TAG, "${p.id} HTTP ${reply.code}")
             return null
         }
