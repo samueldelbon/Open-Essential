@@ -11,8 +11,14 @@ import com.craft.capturespace.App
 import java.io.File
 
 /** A failure the person can read; [offline] means "try again later". */
-class AiException(val userMessage: String, val offline: Boolean = false, cause: Throwable? = null, val code: Int = 0) :
-    Exception(userMessage, cause)
+class AiException(
+    val userMessage: String,
+    val offline: Boolean = false,
+    cause: Throwable? = null,
+    val code: Int = 0,
+    /** True for HTTP 429/503, timeouts and network errors worth retrying in the background. */
+    val retryable: Boolean = code == 429 || code == 503,
+) : Exception(userMessage, cause)
 
 /** Vector maths for meaning-based matching, done on this phone. */
 object Similarity {

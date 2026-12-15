@@ -12,6 +12,7 @@ import com.craft.capturespace.data.Card
 import com.craft.capturespace.data.Detail
 import com.craft.capturespace.data.Json
 import com.craft.capturespace.data.Meta
+import com.craft.capturespace.data.Notices
 import com.craft.capturespace.data.Notifications
 import com.craft.capturespace.data.Reminders
 import com.craft.capturespace.data.Status
@@ -78,6 +79,7 @@ object Pipeline {
     private val revision = java.util.concurrent.ConcurrentHashMap<Long, Int>()
 
     fun enqueue(ctx: Context, id: Long) {
+        AnalysisRetry.cancel(ctx.applicationContext, id)
         App.instance.scope.launch { process(ctx.applicationContext, id) }
     }
 
@@ -88,6 +90,7 @@ object Pipeline {
      */
     fun reanalyse(ctx: Context, id: Long, delayMs: Long = 0) {
         val app = App.instance
+        AnalysisRetry.cancel(ctx.applicationContext, id)
         val rev = revision.merge(id, 1, Int::plus)!!
         app.scope.launch {
             if (delayMs > 0) kotlinx.coroutines.delay(delayMs)
@@ -106,46 +109,62 @@ object Pipeline {
         if (LocalAi.ready || CloudAi.configured || CloudAi.canTranscribe) repo.cardsWithStatus(Status.NO_KEY).forEach { process(ctx, it.id) }
     }
 
-    fun process(ctx: Context, id: Long) {
+    fun process(ctx: Context, id: Long) = process(ctx, id, allowRetrySchedule = true)
+
+    /** Entry point for the WorkManager retry worker: the worker itself owns the backoff retry. */
+    internal fun processFromWorker(ctx: Context, id: Long) =
+        process(ctx, id, allowRetrySchedule = false)
+
+    private fun process(ctx: Context, id: Long, allowRetrySchedule: Boolean) {
         synchronized(running) { if (!running.add(id)) return }
         try {
             do {
                 synchronized(running) { again.remove(id) }
-                run(ctx, id)
+                run(ctx, id, allowRetrySchedule)
             } while (synchronized(running) { again.remove(id) })
         } finally {
             synchronized(running) { running.remove(id); again.remove(id) }
         }
     }
 
-    private fun run(ctx: Context, id: Long) {
+    private fun run(ctx: Context, id: Long, allowRetrySchedule: Boolean = true) {
         val app = App.instance
         val repo = app.repo
         val card = repo.card(id) ?: return
         if (card.deletedAt != null) return
         val rev = revision[id]
         // A card with notes is updated in place: its old notes stay until the new ones are saved.
-        val updating = card.status == Status.UPDATING
+        val retrying = card.status == Status.RETRYING
+        val hadNotes = card.summary.isNotBlank() || card.details.isNotEmpty() || card.title.isNotBlank()
+        val updating = card.status == Status.UPDATING || (retrying && hadNotes)
         // Waits as "Not analysed" (with the reason) until the engine and its models are on the phone.
         if (!LocalAi.ready && !CloudAi.configured && !CloudAi.canTranscribe) {
             if (updating) repo.setStatus(id, Status.DONE, "Couldn't update: " + LocalAi.statusLine)
             else repo.setStatus(id, Status.NO_KEY, LocalAi.statusLine)
             return
         }
-        if (!updating) repo.setStatus(id, Status.PROCESSING)
+        // A retrying card keeps its amber state (and the worker's backoff) while it is tried again.
+        if (!updating && !retrying) repo.setStatus(id, Status.PROCESSING)
         // A time limit for one analysis, so a capture never stays "Analysing" for ever.
         val limitMs = when (card.type) { TYPE_VOICE -> 25 * 60_000L; TYPE_IMAGE -> 6 * 60_000L; else -> 12 * 60_000L }
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
         current = id
         val dog = app.scope.launch { kotlinx.coroutines.delay(limitMs); timedOut.set(true); LocalAi.cancel() }
-        val fail: (String, Boolean) -> Unit = { raw, offline ->
+        val fail: (String, Boolean, Boolean) -> Unit = { raw, offline, retryable ->
+            val wasStopped = synchronized(stopped) { stopped.remove(id) }
+            val wasTimedOut = timedOut.get()
             val msg = when {
-                synchronized(stopped) { stopped.remove(id) } -> "Stopped. Tap Retry to analyse it."
-                timedOut.get() -> "Stopped: the analysis took longer than ${limitMs / 60_000} minutes. Tap Retry to try again, or close other apps first."
+                wasStopped -> "Stopped. Tap Retry to analyse it."
+                wasTimedOut -> "Stopped: the analysis took longer than ${limitMs / 60_000} minutes. Tap Retry to try again, or close other apps first."
                 else -> raw
             }
+            val canRetry = retryable && !wasStopped && !wasTimedOut
             when {
                 revision[id] != rev -> {} // a newer request will run next
+                canRetry -> {
+                    repo.setStatus(id, Status.RETRYING, msg)
+                    if (allowRetrySchedule) AnalysisRetry.schedule(ctx, id)
+                }
                 updating -> repo.setStatus(id, Status.DONE, "Couldn't update: $msg")
                 else -> repo.setStatus(id, if (offline) Status.OFFLINE else Status.FAILED, msg)
             }
@@ -246,11 +265,13 @@ object Pipeline {
             if (now.deletedAt != null) return
             save(ctx, card.copy(userTitle = now.userTitle, title = now.title), o)
         } catch (e: AiException) {
-            fail(e.userMessage, e.offline)
+            val retryable = e.retryable || (CloudAi.configured && CloudAi.lastRetryableFailure)
+            fail(e.userMessage, e.offline, retryable)
         } catch (e: OutOfMemoryError) {
-            fail("Not enough free memory on the phone to analyse this. Close other apps and tap Retry.", false)
+            fail("Not enough free memory on the phone to analyse this. Close other apps and tap Retry.", false, false)
         } catch (e: Exception) {
-            fail("Analysis failed (${e.javaClass.simpleName}${e.message?.takeIf { it.isNotBlank() }?.let { ": " + it.take(120) } ?: ""}).", false)
+            val retryable = CloudAi.configured && CloudAi.lastRetryableFailure
+            fail("Analysis failed (${e.javaClass.simpleName}${e.message?.takeIf { it.isNotBlank() }?.let { ": " + it.take(120) } ?: ""}).", false, retryable)
         } finally {
             dog.cancel(); current = 0L
             synchronized(stopped) { stopped.remove(id) }
@@ -282,9 +303,9 @@ object Pipeline {
      */
     private fun cloudSystemPrompt(suggestions: Boolean = true, prioritiseSchedule: Boolean = false): String {
         val schema = if (prioritiseSchedule) {
-            """{"title":"","tasks":[{"title":"","due":""}],"reminders":[{"title":"","due":""}],"events":[{"title":"","start":"","end":"","all_day":false,"location":""}],"summary":"","details":[{"label":"","value":""}],"keyPoints":[],"tags":[],"action_items":[],"transcript":"","topics":[],"key_moments":[]}"""
+            """{"title":"","tasks":[{"title":"","due":"","autoCreate":false}],"reminders":[{"title":"","due":"","autoCreate":false}],"events":[{"title":"","start":"","end":"","all_day":false,"location":"","autoCreate":false}],"summary":"","details":[{"label":"","value":""}],"keyPoints":[],"tags":[],"action_items":[],"transcript":"","topics":[],"key_moments":[]}"""
         } else {
-            """{"title":"","summary":"","details":[{"label":"","value":""}],"keyPoints":[],"tags":[],"tasks":[{"title":"","due":""}],"reminders":[{"title":"","due":""}],"events":[{"title":"","start":"","end":"","all_day":false,"location":""}],"action_items":[],"transcript":"","topics":[],"key_moments":[]}"""
+            """{"title":"","summary":"","details":[{"label":"","value":""}],"keyPoints":[],"tags":[],"tasks":[{"title":"","due":"","autoCreate":false}],"reminders":[{"title":"","due":"","autoCreate":false}],"events":[{"title":"","start":"","end":"","all_day":false,"location":"","autoCreate":false}],"action_items":[],"transcript":"","topics":[],"key_moments":[]}"""
         }
         return systemPrompt() +
             "\nResponde únicamente con un objeto JSON válido, sin bloques de código markdown ni texto antes o después." +
@@ -300,12 +321,15 @@ object Pipeline {
     private fun cloudSuggestionsRules(): String =
         "Sugerencias con fecha y hora en formato ISO (\"yyyy-MM-dd\" o \"yyyy-MM-ddTHH:mm\"), calculadas " +
             "a partir de la fecha y hora actuales del teléfono:\n" +
-            "- \"tasks\": una entrada {\"title\", \"due\"} por cada cosa pendiente que el contenido pida hacer " +
+            "- \"tasks\": una entrada {\"title\", \"due\", \"autoCreate\"} por cada cosa pendiente que el contenido pida hacer " +
             "(una fecha límite, un trabajo, una compra, una gestión); si el contenido no da fecha ni hora, \"due\" va vacío.\n" +
             "- \"reminders\": lo mismo para lo que tenga una hora concreta (una alarma, una cita, \"a las 10\").\n" +
-            "- \"events\": acontecimientos programados como {\"title\", \"start\", \"end\", \"all_day\", \"location\"}. " +
+            "- \"events\": acontecimientos programados como {\"title\", \"start\", \"end\", \"all_day\", \"location\", \"autoCreate\"}. " +
             "En una foto de un horario, un turno o un calendario, incluye cada turno, cita o clase como un evento con su fecha: " +
             "por ejemplo, \"el domingo 10 a 18\" → start con la fecha ISO del próximo domingo a las 10:00 y end ese mismo día a las 18:00.\n" +
+            "- \"autoCreate\": solo true cuando el texto o audio pide explícitamente crear el recordatorio, la tarea o el evento " +
+            "(\"recuérdame…\", \"crea un recordatorio…\", \"crea un evento…\", \"agenda…\" o similar); false si es una mención implícita. " +
+            "Cuando autoCreate sea true, escribe \"title\" limpio, sin la muletilla del comando (\"recuérdame llamar a Ana\" → \"Llamar a Ana\").\n" +
             "No inventes tareas, recordatorios ni fechas que el contenido no diga: si no hay ninguno, deja las listas vacías."
 
     /**
@@ -324,7 +348,14 @@ object Pipeline {
             val cloud = CloudAi.summariseText(if (json) cloudSystemPrompt() else systemPrompt(), prompt, json)
             if (!cloud.isNullOrBlank()) return cloud.trim()
         }
-        return LocalAi.summariseText(ctx, systemPrompt(), prompt, maxTokens, sampling, grammar)
+        try {
+            return LocalAi.summariseText(ctx, systemPrompt(), prompt, maxTokens, sampling, grammar)
+        } catch (e: AiException) {
+            if (CloudAi.configured && CloudAi.lastRetryableFailure && !e.retryable) {
+                throw AiException(e.userMessage, e.offline, e, code = e.code, retryable = true)
+            }
+            throw e
+        }
     }
 
     /** Picture analysis: the cloud first when configured, then the on-device picture model. */
@@ -348,7 +379,14 @@ object Pipeline {
             )
             if (!cloud.isNullOrBlank()) return cloud.trim()
         }
-        return LocalAi.analyseImage(ctx, systemPrompt(), prompt, rgb, w, h, NotesGrammar.MAX_TOKENS, grammar = grammar)
+        try {
+            return LocalAi.analyseImage(ctx, systemPrompt(), prompt, rgb, w, h, NotesGrammar.MAX_TOKENS, grammar = grammar)
+        } catch (e: AiException) {
+            if (CloudAi.configured && CloudAi.lastRetryableFailure && !e.retryable) {
+                throw AiException(e.userMessage, e.offline, e, code = e.code, retryable = true)
+            }
+            throw e
+        }
     }
 
     /**
@@ -398,6 +436,7 @@ object Pipeline {
                 ?: throw AiException(
                     "No se pudo transcribir la grabación con Groq. Revisa la conexión y la API key en Ajustes.",
                     offline = true,
+                    retryable = CloudAi.lastRetryableFailure,
                 )
         }
         return LocalAi.transcribeAudio(ctx, path, whisperLanguage())
@@ -654,40 +693,68 @@ object Pipeline {
         }
         repo.update(card.id, v)
 
-        // Tasks and events found in the capture are stored only as suggestions: nothing is created
-        // and no reminder is set until the person taps to add one. Model output is never an instruction.
+        // Tasks and events found in the capture are stored as suggestions by default. When the
+        // capture explicitly asks for one ("recuérdame…", "crea un evento…", "agenda…") and the
+        // setting is on, it is inserted directly as a real item with its reminder.
         repo.deleteItemsForCard(card.id)
         val zone = ZoneId.systemDefault()
         val transcript = o.optString("transcript")
         val check = DateCheck.forCard(card, transcript, zone)
         val seen = HashSet<String>()
         val whenMade = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(card.created), zone)
-        // A task found by code is stored exactly like the model's own: once, as a suggestion.
+        val settings = App.instance.settings
+        val autoCreateEnabled = settings.autoCreateVoice
+        val deleteSourcePref = settings.autoDeleteCaptureOnComplete
+        val sourceText = listOf(card.note, transcript, card.transcript)
+            .filter { it.isNotBlank() }.distinct().joinToString("\n")
+        var createdReminder = false
+        var createdEvent = false
+        val shouldAutoCreate = { modelFlag: Boolean, title: String ->
+            autoCreateEnabled && if (sourceText.isNotBlank()) {
+                TaskFinder.isExplicitFor(sourceText, title)
+            } else modelFlag
+        }
+        val addPlanItem = { kind: String, title: String, start: Long?, end: Long?, allDay: Boolean, location: String, auto: Boolean ->
+            val id = repo.addItem(
+                kind, title, start, end, allDay, location,
+                cardId = card.id, suggested = !auto,
+                sourceCaptureId = card.id.toString(),
+                deleteSourceOnComplete = auto && kind == "task" && deleteSourcePref,
+            )
+            if (auto) {
+                repo.item(id)?.let { Reminders.schedule(ctx, it) }
+                if (kind == "event") createdEvent = true else createdReminder = true
+            }
+        }
+        // A task found by code is stored exactly like the model's own: once, as a suggestion or,
+        // when explicitly commanded, as a real creator task.
         val addFound = { found: List<TaskFinder.Pending> ->
             found.forEach { t ->
                 if (!NotesCleaner.isFiller(t.title) && seen.add("task:" + t.title.lowercase(Locale.ROOT))) {
                     val due = parseWhen(t.due, zone)
-                    repo.addItem("task", t.title, due?.first, null, due?.second ?: false, cardId = card.id, suggested = true)
+                    addPlanItem("task", t.title, due?.first, null, due?.second ?: false, "", autoCreateEnabled && t.autoCreate)
                 }
             }
         }
         // "reminders" is the cloud schema's name for a task with a time; accept both spellings.
         listOfNotNull(o.optJSONArray("tasks"), o.optJSONArray("reminders")).forEach { list ->
             list.objects().forEach { t ->
-                val title = NotesCleaner.text(t.optString("title"))
+                val title = TaskFinder.cleanCommandTitle(NotesCleaner.text(t.optString("title")))
                 if (title.isEmpty() || NotesCleaner.isFiller(title) || !seen.add("task:" + title.lowercase(Locale.ROOT))) return@forEach
                 val due = check.task(t.optString("due").ifBlank { t.optString("start") })
-                repo.addItem("task", title, due?.first, null, due?.second ?: false, cardId = card.id, suggested = true)
+                val auto = shouldAutoCreate(t.optBoolean("autoCreate", false), title)
+                addPlanItem("task", title, due?.first, null, due?.second ?: false, "", auto)
             }
         }
         o.optJSONArray("events").objects().forEach { e ->
-            val title = NotesCleaner.text(e.optString("title"))
+            val title = TaskFinder.cleanCommandTitle(NotesCleaner.text(e.optString("title")))
             if (title.isEmpty() || !seen.add("event:" + title.lowercase(Locale.ROOT))) return@forEach
             val start = check.event(e.optString("start"))
             val end = parseWhen(e.optString("end"), zone)?.takeIf { start != null && !start.second }
             val allDay = start?.second ?: false
             val endMs = end?.first?.takeIf { s -> start == null || s > start.first }
-            repo.addItem("event", title, start?.first, endMs, allDay, e.optString("location").trim(), card.id, suggested = true)
+            val auto = shouldAutoCreate(e.optBoolean("autoCreate", false), title)
+            addPlanItem("event", title, start?.first, endMs, allDay, e.optString("location").trim(), auto)
         }
         // A voice note often says the task out loud ("mañana trabajar en X", "pon una alarma a
         // las 10"). A small or cut-off model reply can miss it, so the transcript is also read by
@@ -711,6 +778,17 @@ object Pipeline {
                     modelTitles = modelTitles,
                     now = whenMade,
                 )
+            )
+        }
+        if (createdReminder || createdEvent) {
+            if (createdReminder) Notifications.autoCreated(ctx, isEvent = false, detail = card.displayTitle)
+            if (createdEvent) Notifications.autoCreated(ctx, isEvent = true, detail = card.displayTitle)
+            Notices.show(
+                when {
+                    createdReminder && createdEvent -> "Recordatorio creado · Evento creado"
+                    createdEvent -> "Evento creado"
+                    else -> "Recordatorio creado"
+                }
             )
         }
 
@@ -909,8 +987,9 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
 - "tags": hasta 4 categorías de una palabra que encajen con este contenido.
 - "details": los datos clave como {"label": ..., "value": ...}: una etiqueta de una palabra y un valor breve de unas pocas palabras (fecha, hora, lugar, precio, personas, objetos, teléfono, enlace, código). Como máximo 8 filas, un dato por fila; ninguna fila cuando el contenido no dé el valor.
 - "action_items": solo cosas que el propio contenido pida hacer a alguien (una fecha límite, un recordatorio, una petición, una reserva). Si no pide nada, [].
-- "tasks": las mismas acciones como {"title": ..., "due": "yyyy-MM-ddTHH:mm" o "yyyy-MM-dd" o ""}; la fecha límite solo si el contenido la da. Una frase como "mañana trabajar en X" o "pon una alarma a las 10" debe aparecer aquí como tarea pendiente con su fecha u hora.
-- "events": acontecimientos programados como {"title", "start", "end", "all_day", "location"}; solo cuando el contenido dé la fecha.
+- "tasks": las mismas acciones como {"title": ..., "due": "yyyy-MM-ddTHH:mm" o "yyyy-MM-dd" o "", "autoCreate": true/false}; la fecha límite solo si el contenido la da. Una frase como "mañana trabajar en X" o "pon una alarma a las 10" debe aparecer aquí como tarea pendiente con su fecha u hora.
+- "events": acontecimientos programados como {"title", "start", "end", "all_day", "location", "autoCreate": true/false}; solo cuando el contenido dé la fecha.
+- "autoCreate": true solo cuando el texto o el audio pide explícitamente crear el recordatorio, la tarea o el evento ("recuérdame…", "crea un recordatorio…", "crea un evento…", "agenda…" o similar); false si es solo una mención implícita. Si autoCreate es true, escribe el título limpio sin la muletilla del comando ("recuérdame llamar a Ana" → "Llamar a Ana").
 - "places": lugares nombrados en el contenido.
 - "language": el idioma del contenido.
 """.trim() + (if (includeNote && card.note.isNotBlank()) "\nLa persona añadió esta nota: \"${card.note.take(1500)}\"" else "") +
@@ -1005,10 +1084,13 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
             .put("summary", str())
             .put("tags", arr(str()))
             .put("details", arr(obj(JSONObject().put("label", str()).put("value", str()), "label", "value")))
-            .put("tasks", arr(obj(JSONObject().put("title", str()).put("due", str()), "title")))
+            .put("tasks", arr(obj(
+                JSONObject().put("title", str()).put("due", str())
+                    .put("autoCreate", JSONObject().put("type", "BOOLEAN")), "title")))
             .put("events", arr(obj(
                 JSONObject().put("title", str()).put("start", str()).put("end", str())
-                    .put("all_day", JSONObject().put("type", "BOOLEAN")).put("location", str()), "title", "start")))
+                    .put("all_day", JSONObject().put("type", "BOOLEAN")).put("location", str())
+                    .put("autoCreate", JSONObject().put("type", "BOOLEAN")), "title", "start")))
             .put("collection_name", str())
         val req = mutableListOf("title", "summary", "tags", "details", "tasks", "events")
         if (type == TYPE_VOICE) {

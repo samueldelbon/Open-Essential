@@ -317,6 +317,30 @@ fun durationLabel(ms: Long): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
+/** Compact 1dp Bento checkbox used on suggestion cards and preferences. */
+@Composable
+fun BentoCheck(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val t = LocalTones.current
+    val ctxH = androidx.compose.ui.platform.LocalContext.current
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .clickable { Haptics.tap(ctxH); onChange(!checked) }
+            .padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(16.dp).clip(RoundedCornerShape(3.dp))
+                .background(if (checked) t.amber else Color.Transparent)
+                .border(1.dp, if (checked) t.amber else t.border, RoundedCornerShape(3.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (checked) Icon(Ico.Check, t.bg, 11.dp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(label, color = t.text2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 @Composable
 fun StatusLine(card: Card) {
     val t = LocalTones.current
@@ -328,6 +352,10 @@ fun StatusLine(card: Card) {
         Status.UPDATING -> Row(verticalAlignment = Alignment.CenterVertically) {
             Pulse(t.amber); Spacer(Modifier.width(6.dp))
             Text("Actualizando…", fontSize = 12.sp, color = t.amber)
+        }
+        Status.RETRYING -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Pulse(t.amber); Spacer(Modifier.width(6.dp))
+            Text("REINTENTANDO...", fontSize = 12.sp, color = t.amber, fontWeight = FontWeight.Medium)
         }
         Status.FAILED -> Text("No se pudo analizar · toca para ver por qué", fontSize = 12.sp, color = Palette.Red)
         Status.OFFLINE -> Text("Esperando conexión", fontSize = 12.sp, color = t.text3)
@@ -381,7 +409,7 @@ fun CaptureCard(card: Card, selected: Boolean, onClick: () -> Unit, onLongClick:
             else -> card.note
         }
         val showTitle = card.type == TYPE_VOICE || card.title.isNotBlank()
-        val showStatus = card.status in setOf(Status.PENDING, Status.PROCESSING, Status.UPDATING, Status.FAILED, Status.OFFLINE)
+        val showStatus = card.status in setOf(Status.PENDING, Status.PROCESSING, Status.UPDATING, Status.RETRYING, Status.FAILED, Status.OFFLINE)
         if (showTitle || body.isNotBlank() || showStatus || card.type != TYPE_IMAGE) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 if (showTitle) {

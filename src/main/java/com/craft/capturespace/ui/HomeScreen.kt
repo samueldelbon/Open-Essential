@@ -6,11 +6,13 @@ import android.content.Intent
 import android.text.format.DateFormat
 import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -44,6 +46,7 @@ import com.craft.capturespace.capture.CaptureActivity
 import com.craft.capturespace.capture.Importer
 import com.craft.capturespace.capture.LinkPreview
 import com.craft.capturespace.data.Card
+import com.craft.capturespace.data.Notices
 import com.craft.capturespace.data.PlanItem
 import com.craft.capturespace.data.Reminders
 import com.craft.capturespace.data.Status
@@ -52,6 +55,8 @@ import com.craft.capturespace.data.TYPE_NOTE
 import com.craft.capturespace.data.TYPE_VOICE
 import com.craft.capturespace.shortcuts.Haptics
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -188,6 +193,14 @@ private fun BentoHome(nav: Nav) {
     val scope = rememberCoroutineScope()
     val repo = App.instance.repo
     var dayOpen by rememberSaveable { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        Notices.messages.collectLatest { msg ->
+            notice = msg
+            delay(2600)
+            notice = null
+        }
+    }
     val cards by repoState { it.cards() }
     val confirmed by repoState { it.items() }
     val suggested by repoState { it.suggestedItems() }
@@ -215,7 +228,8 @@ private fun BentoHome(nav: Nav) {
         .sortedBy { it.start ?: Long.MAX_VALUE }
     // The analysis pipeline walks captures through PENDING -> PROCESSING -> UPDATING -> DONE.
     val processing = all.firstOrNull {
-        it.status == Status.PENDING || it.status == Status.PROCESSING || it.status == Status.UPDATING
+        it.status == Status.PENDING || it.status == Status.PROCESSING ||
+            it.status == Status.UPDATING || it.status == Status.RETRYING
     }
     val recent = all.take(4)
     val recentCollections by repoState(recent.map { it.id }) { r ->
@@ -257,6 +271,20 @@ private fun BentoHome(nav: Nav) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "header") { BentoHeader(onOpenDay = { dayOpen = true }) }
+
+        notice?.let { msg ->
+            item(key = "notice") {
+                val shape = RoundedCornerShape(14.dp)
+                Row(
+                    Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.amber, shape).padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(t.amber))
+                    Spacer(Modifier.width(8.dp))
+                    Text(msg, color = t.text, fontSize = 14.sp)
+                }
+            }
+        }
 
         item(key = "agenda-title") {
             BentoSection("AGENDA · TAREAS DEL DÍA", "VER TODO") { nav.homeTab = 3 }
@@ -325,22 +353,37 @@ private fun BentoHeader(onOpenDay: () -> Unit) {
             fontSize = 17.sp, letterSpacing = 3.sp, maxLines = 1
         )
         Spacer(Modifier.height(7.dp))
-        // Each part has its own small clickable area and bounded ripple, instead of lighting up the row.
+        // "INICIO · " is static. "RESUMEN DEL DÍA" and the "MI DÍA" chip are separate click targets,
+        // each with its own clip and interaction source so their ripples never light up together.
+        val summaryInteraction = remember { MutableInteractionSource() }
         Row(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "INICIO · RESUMEN DEL DÍA",
-                color = t.text3, fontFamily = FontFamily.Monospace,
-                fontSize = 9.sp, letterSpacing = 1.1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClickLabel = "Abrir el resumen del día") {
-                        Haptics.tap(ctx); onOpenDay()
-                    }
-                    .padding(horizontal = 4.dp, vertical = 5.dp)
-            )
+            Row(
+                Modifier.weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "INICIO · ",
+                    color = t.text3, fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp, letterSpacing = 1.1.sp, maxLines = 1,
+                    modifier = Modifier.padding(start = 4.dp, top = 5.dp, bottom = 5.dp)
+                )
+                Text(
+                    "RESUMEN DEL DÍA",
+                    color = t.text3, fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp, letterSpacing = 1.1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = summaryInteraction,
+                            indication = LocalIndication.current,
+                            onClickLabel = "Abrir el resumen del día",
+                        ) { Haptics.tap(ctx); onOpenDay() }
+                        .padding(horizontal = 4.dp, vertical = 5.dp)
+                )
+            }
             Spacer(Modifier.width(6.dp))
             DayPill(onClick = { Haptics.tap(ctx); onOpenDay() })
         }
@@ -350,10 +393,15 @@ private fun BentoHeader(onOpenDay: () -> Unit) {
 @Composable
 private fun DayPill(onClick: () -> Unit) {
     val t = LocalTones.current
-    val shape = RoundedCornerShape(50)
+    val interaction = remember { MutableInteractionSource() }
     Row(
-        Modifier.clip(shape).background(t.card).border(1.dp, t.border, shape)
-            .clickable(onClickLabel = "Abrir el resumen del día", onClick = onClick)
+        Modifier.clip(CircleShape).background(t.card).border(1.dp, t.border, CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClickLabel = "Abrir el resumen del día",
+                onClick = onClick,
+            )
             .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -382,12 +430,8 @@ private fun DailySummarySheet(
     val repo = App.instance.repo
     val shape = RoundedCornerShape(20.dp)
     fun complete(item: PlanItem) {
-        if (item.suggested) {
-            val real = repo.confirmItem(item.id) ?: item
-            repo.updateItem(real.copy(done = true))
-        } else {
-            repo.updateItem(item.copy(done = true))
-        }
+        if (item.suggested) repo.confirmItem(item.id)
+        repo.setItemDone(item.id, true)
         Reminders.cancel(ctx, item.id)
     }
     ModalBottomSheet(onDismissRequest = onClose, containerColor = t.bg) {
@@ -538,12 +582,8 @@ private fun AgendaBento(tasks: List<PlanItem>, doneToday: Int, onOpen: () -> Uni
             val shown = tasks.take(4)
             shown.forEachIndexed { index, item ->
                 AgendaTaskRow(item) {
-                    if (item.suggested) {
-                        val real = repo.confirmItem(item.id) ?: item
-                        repo.updateItem(real.copy(done = true))
-                    } else {
-                        repo.updateItem(item.copy(done = true))
-                    }
+                    if (item.suggested) repo.confirmItem(item.id)
+                    repo.setItemDone(item.id, true)
                     Reminders.cancel(ctx, item.id)
                 }
                 if (index != shown.lastIndex) {
@@ -672,7 +712,8 @@ private fun ProcessingBento(card: Card, t: Tones, onOpen: () -> Unit) {
             Pulse(t.amber, 7.dp)
             Spacer(Modifier.width(8.dp))
             Text(
-                "CAPTURA EN PROCESO • IA", color = t.amber, fontFamily = FontFamily.Monospace,
+                if (card.status == Status.RETRYING) "REINTENTANDO..." else "CAPTURA EN PROCESO • IA",
+                color = t.amber, fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, modifier = Modifier.weight(1f)
             )
@@ -703,6 +744,8 @@ private fun ProcessingBento(card: Card, t: Tones, onOpen: () -> Unit) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     when {
+                        card.status == Status.RETRYING -> card.error?.takeIf { it.isNotBlank() }
+                            ?: "Reintentando el análisis con IA en segundo plano…"
                         card.status == Status.PENDING -> "En cola para analizar con IA…"
                         card.type == TYPE_IMAGE -> "Analizando la imagen con IA…"
                         card.type == TYPE_VOICE -> "Transcribiendo y resumiendo el audio…"
@@ -802,6 +845,7 @@ private fun cardStatus(card: Card): String = when (card.status) {
     Status.UPDATING -> "ACTUALIZANDO"
     Status.PROCESSING -> "ANALIZANDO"
     Status.PENDING -> "EN COLA"
+    Status.RETRYING -> "REINTENTANDO..."
     Status.FAILED -> "ERROR"
     Status.OFFLINE -> "SIN CONEXIÓN"
     Status.NO_KEY, Status.OFF -> "SIN ANALIZAR"
@@ -810,7 +854,7 @@ private fun cardStatus(card: Card): String = when (card.status) {
 
 private fun cardStatusColor(card: Card, t: Tones): Color = when (card.status) {
     Status.FAILED -> Palette.Red
-    Status.PENDING, Status.PROCESSING, Status.UPDATING -> t.amber
+    Status.PENDING, Status.PROCESSING, Status.UPDATING, Status.RETRYING -> t.amber
     else -> t.text3
 }
 
@@ -1421,7 +1465,10 @@ private fun ItemRow(item: PlanItem, onEdit: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (item.kind == "task") {
-            Checkbox(item.done, { repo.updateItem(item.copy(done = it)); if (it) Reminders.cancel(ctx, item.id) else Reminders.schedule(ctx, item.copy(done = false)) })
+            Checkbox(item.done, { done ->
+                repo.setItemDone(item.id, done)
+                if (done) Reminders.cancel(ctx, item.id) else Reminders.schedule(ctx, item.copy(done = false))
+            })
         } else {
             Box(Modifier.padding(14.dp).size(10.dp).clip(CircleShape).background(if (item.done) t.text3 else t.amber))
         }
@@ -1438,7 +1485,10 @@ private fun ItemRow(item: PlanItem, onEdit: () -> Unit) {
                     repo.updateItem(conv); Reminders.schedule(ctx, conv)
                 })
                 if (item.kind == "task") DropdownMenuItem(text = { Text(if (item.done) "Marcar como no completada" else "Marcar como completada") }, onClick = {
-                    menu = false; repo.updateItem(item.copy(done = !item.done))
+                    menu = false
+                    val done = !item.done
+                    repo.setItemDone(item.id, done)
+                    if (done) Reminders.cancel(ctx, item.id) else Reminders.schedule(ctx, item.copy(done = false))
                 })
                 DropdownMenuItem(text = { Text("Añadir al calendario") }, onClick = { menu = false; addToCalendar(ctx, item) })
                 item.cardId?.let { cid ->

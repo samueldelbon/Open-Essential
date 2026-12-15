@@ -27,6 +27,14 @@ class Settings(ctx: Context) {
     var autoAnalyze: Boolean
         get() = bool("auto_analyze", true)
         set(v) = put("auto_analyze", v)
+    /** Create tasks/events directly when the person explicitly asks for them by voice/text. */
+    var autoCreateVoice: Boolean
+        get() = bool("auto_create_voice", true)
+        set(v) = put("auto_create_voice", v)
+    /** Default for automatically created tasks: delete their source capture when completed. */
+    var autoDeleteCaptureOnComplete: Boolean
+        get() = bool("delete_capture_on_complete", false)
+        set(v) = put("delete_capture_on_complete", v)
     /** The app works in Spanish: speech is recognised as Spanish and notes are written in Spanish. */
     val language: String get() = "es"
 

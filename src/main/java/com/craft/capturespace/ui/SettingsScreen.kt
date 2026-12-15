@@ -70,6 +70,8 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
 
     var linkPreviews by remember { mutableStateOf(s.linkPreviews == "on") }
     var auto by remember { mutableStateOf(s.autoAnalyze) }
+    var autoCreateVoice by remember { mutableStateOf(s.autoCreateVoice) }
+    var deleteCaptureAuto by remember { mutableStateOf(s.autoDeleteCaptureOnComplete) }
     var theme by remember { mutableIntStateOf(s.theme) }
     var filters by remember { mutableStateOf(s.showFilters) }
     var haptics by remember { mutableStateOf(s.haptics) }
@@ -279,6 +281,12 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
 
             // ---------------- Tasks ----------------
             Group("Tareas y eventos") {
+                Toggle("Creación automática por voz", "Crea el recordatorio, tarea o evento cuando lo pides explícitamente (\"recuérdame…\", \"crea un evento…\", \"agenda…\").", autoCreateVoice) {
+                    autoCreateVoice = it; s.autoCreateVoice = it
+                }
+                Toggle("Eliminar captura al completar", "En las tareas creadas automáticamente, borra la captura y su archivo al marcarlas como hechas.", deleteCaptureAuto) {
+                    deleteCaptureAuto = it; s.autoDeleteCaptureOnComplete = it
+                }
                 Toggle("Recordatorios", "Avísame antes de los eventos y tareas con hora.", reminders) {
                     reminders = it; s.reminders = it
                     if (it && Build.VERSION.SDK_INT >= 31) {

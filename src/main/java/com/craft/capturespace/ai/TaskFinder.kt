@@ -17,8 +17,12 @@ import java.util.Locale
  * nothing is created and no reminder is set until the person taps "Añadir".
  */
 object TaskFinder {
-    /** [due] is an ISO date or date/time, or "" when the note gives no date and no time. */
-    data class Pending(val title: String, val due: String)
+    /**
+     * [due] is an ISO date or date/time, or "" when the note gives no date and no time.
+     * [autoCreate] is true only when the text explicitly asks for the reminder/task/event
+     * ("recuérdame…", "crea un recordatorio…", "agenda…"); an implicit mention is false.
+     */
+    data class Pending(val title: String, val due: String, val autoCreate: Boolean = false)
 
     private val sentences = Regex("""(?<=[.!?;])\s+|\n+""")
     private val future = Regex(
@@ -35,6 +39,17 @@ object TaskFinder {
         """(?i)\b(pon(?:me|er|ga)?|crea(?:me)?|añade|agrega|programa|establece|recuérdame|recuerdame|recordar)\b"""
     )
     private val rememberAsk = Regex("""(?i)\b(recuérdame|recuerdame|recordatorio)\b""")
+    /** Explicit command to create something, not just a mention of a date or a plan. */
+    private val explicitCommand = Regex(
+        """(?i)(?:\b(?:recuérdame|recuerdame|recordarme|que\s+me\s+recuerdes|agéndame|agendame|agendar)\b|""" +
+            """(?:^|[.!?;]\s*|\b(?:por\s+favor|oye|vale)\s+)agenda\b|""" +
+            """\b(?:crea|crear|créame|creame|añade|anade|añádeme|anádeme|agrega|agrégame|agregame|pon|ponme|programa|programame)\b""" +
+            """(?:\s+\S+){0,3}?\s+(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma|aviso)\b)"""
+    )
+    private val commandTitle = Regex(
+        """(?i)^(?:crea(?:me)?|crear|añade(?:me)?|anade(?:me)?|añadir|agrega(?:me)?|agregar|pon(?:me)?|poner|programa(?:me)?|agendar|agenda|agéndame|agendame|reserva(?:me)?)\s+""" +
+            """(?:(?:un|una|el|la|mi)\s+)?(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma|aviso)\s*(?:(?:de|para|que)\s+)?"""
+    )
     private val alarmNoun = Regex("""(?i)\b(alarma|recordatorio)\b""")
     private val timeA = Regex("""(?i)\b(?:a\s+las?\s+)(\d{1,2})(?::(\d{2}))?\b""")
     private val timeH = Regex("""(?i)\b(\d{1,2})(?::(\d{2}))?\s*(?:h|hrs?|horas?)\b""")
@@ -51,12 +66,13 @@ object TaskFinder {
         val parts = text.split(sentences).map { it.trim().trim('-', '*', '"', '“', '”', ' ') }
         for ((index, sentence) in parts.withIndex()) {
             if (sentence.length < 4) continue
+            val explicit = explicitCommand.containsMatchIn(sentence)
             val date = future.find(sentence)
             val asked = (alarmNoun.containsMatchIn(sentence) &&
                 (asks.containsMatchIn(sentence) || timeIn(sentence) != null)) ||
                 rememberAsk.containsMatchIn(sentence)
             val pending = when {
-                asked -> Pending(title(sentence), due(sentence, now, nearbyTime(parts, index)))
+                asked -> Pending(title(sentence), due(sentence, now, nearbyTime(parts, index)), explicit)
                 date != null -> {
                     val before = sentence.substring(0, date.range.first).trim()
                     val after = sentence.substring(date.range.last + 1).trim()
@@ -67,9 +83,9 @@ object TaskFinder {
                     val schedule = timeRange.containsMatchIn(sentence)
                     val time = nearbyTime(parts, index)
                     when {
-                        actionAfter -> Pending(title(after, stripLead = true), due(sentence, now, time))
-                        actionBefore -> Pending(title(before, stripLead = true), due(sentence, now, time))
-                        schedule -> Pending(title(sentence), due(sentence, now, time))
+                        actionAfter -> Pending(title(after, stripLead = true), due(sentence, now, time), explicit)
+                        actionBefore -> Pending(title(before, stripLead = true), due(sentence, now, time), explicit)
+                        schedule -> Pending(title(sentence), due(sentence, now, time), explicit)
                         else -> continue
                     }
                 }
@@ -92,11 +108,40 @@ object TaskFinder {
         return prev?.let(::timeIn) ?: next?.let(::timeIn)
     }
 
+    /** True when the text explicitly asks to create a reminder, task or event. */
+    fun hasExplicitCommand(text: String): Boolean =
+        text.split(sentences).any { explicitCommand.containsMatchIn(it) }
+
+    /**
+     * True when the text has an explicit creation command in a sentence that names this item.
+     * Used to validate the model's autoCreate flag on a clean title.
+     */
+    fun isExplicitFor(text: String, title: String): Boolean {
+        if (!hasExplicitCommand(text)) return false
+        val words = TextSearch.normalise(title).split(Regex("[^a-z0-9áéíóúüñ]+"))
+            .filter { it.length > 2 }
+        if (words.isEmpty()) return true
+        return text.split(sentences).any { s ->
+            explicitCommand.containsMatchIn(s) && words.any { w ->
+                Regex("""(?:^|\W)${Regex.escape(w)}(?:$|\W)""").containsMatchIn(TextSearch.normalise(s))
+            }
+        }
+    }
+
+    /** Removes the command phrase from a model title ("Recuérdame llamar a Ana" -> "Llamar a Ana"). */
+    fun cleanCommandTitle(raw: String): String = title(raw)
+
     private fun title(raw: String, stripLead: Boolean = false): String {
-        var t = raw.trim().trimEnd('.', '!', '?', ';', ',', ':')
+        val original = raw.trim().trimEnd('.', '!', '?', ';', ',', ':')
+        var t = original
         t = t.replace(Regex("""(?i)^(oye|eh|vale|bueno|por\s+favor)[, ]+"""), "")
-        t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|que\s+me\s+recuerdes|recordarme)\s+"""), "")
-        t = t.replace(Regex("""(?i)^(?:a\s+las?\s+\d{1,2}(?::\d{2})?|a\s+la\s+una)\s+"""), "")
+        t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|recordarme)\s+(?:que\s+)?(?:me\s+recuerdes\s+)?(?:que\s+)?(?:me\s+)?(?=(?:de|para)\s+)"""), "")
+        t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|que\s+me\s+recuerdes|recordarme)\s+(?:que\s+)?(?:me\s+)?(?:de|para)\s+"""), "")
+        t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|que\s+me\s+recuerdes|recordarme)\s+(?:que\s+)?"""), "")
+        t = t.replace(commandTitle, "")
+        t = t.replace(Regex("""(?i)^(agenda|agéndame|agendame)\s+(?:que\s+|de\s+|para\s+)?(?:me\s+)?(?=(?:un|una|el|la|mi)\s+(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma)\b)"""), "")
+        t = t.replace(Regex("""(?i)^(agenda|agéndame|agendame)\s+"""), "")
+        t = t.replace(Regex("""(?i)^(?:a\s+las?\s+\d{1,2}(?::\d{2})?|a\s+la\s+una)\s*"""), "")
         if (stripLead) {
             t = t.replace(
                 Regex("""(?i)^(tengo\s+que|tienes\s+que|hay\s+que|debo|debería|deberia|voy\s+a|vamos\s+a|quiero|necesito)\s+"""),
@@ -104,6 +149,9 @@ object TaskFinder {
             )
         }
         t = t.replace(Regex("""\s+"""), " ").trim()
+        // "Pon una alarma a las 10": removing the command and time leaves nothing useful, so keep
+        // the original sentence as the task title instead of losing the reminder.
+        if (t.isBlank()) t = original
         if (t.length > 140) t = t.take(140).substringBeforeLast(' ').trimEnd() + "…"
         return t.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
     }

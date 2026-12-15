@@ -18,6 +18,8 @@ object Status {
     const val OFFLINE = "offline"
     const val NO_KEY = "no_key"
     const val OFF = "off"
+    /** A retryable AI failure (429, 503, timeout or network) waiting for WorkManager to try again. */
+    const val RETRYING = "retrying"
 }
 
 data class Detail(val label: String, val value: String)
@@ -103,6 +105,10 @@ data class PlanItem(
     val created: Long,
     /** Found by the AI in a capture; not a real task/event (and no reminder) until the person adds it. */
     val suggested: Boolean = false,
+    /** Capture this task came from, so it can be removed when the task is completed. */
+    val sourceCaptureId: String? = null,
+    /** Delete the source capture and its media file when this task is marked done. */
+    val deleteSourceOnComplete: Boolean = false,
 )
 
 object Json {

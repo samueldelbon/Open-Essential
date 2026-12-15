@@ -197,7 +197,7 @@ private fun TaskLine(item: PlanItem) {
     // Sized like the original's task rows: a small hollow circle, the title, and a small time line.
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.Top) {
         Box(Modifier.padding(top = 3.dp).size(16.dp).clip(CircleShape).border(1.2.dp, t.text2, CircleShape).clickable {
-            repo.updateItem(item.copy(done = true)); Reminders.cancel(ctx, item.id)
+            repo.setItemDone(item.id, true); Reminders.cancel(ctx, item.id)
         })
         Spacer(Modifier.width(12.dp))
         Column {

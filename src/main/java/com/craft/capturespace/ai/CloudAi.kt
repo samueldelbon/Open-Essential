@@ -62,6 +62,22 @@ object CloudAi {
 
     private val prefs: CloudPrefs get() = App.instance.cloud
 
+    /**
+     * True when the last cloud call on this thread failed for a retryable reason
+     * (HTTP 429/503, timeout or network error). Thread-local so two concurrent analyses
+     * can't overwrite each other's failure classification.
+     */
+    private val retryableFailure = ThreadLocal<Boolean>()
+    var lastRetryableFailure: Boolean
+        get() = retryableFailure.get() ?: false
+        private set(value) { retryableFailure.set(value) }
+
+    private fun retryableStatus(code: Int): Boolean = code == 429 || code == 503 || code == 408 || code == 504
+
+    private fun isRetryableException(e: Exception): Boolean =
+        e is java.io.IOException || e is java.util.concurrent.TimeoutException ||
+            (e is java.net.SocketTimeoutException || e.cause is java.io.IOException || e.cause is java.net.SocketTimeoutException)
+
     /** True when at least one provider has an API key and the cloud is not set to local only. */
     val configured: Boolean get() = prefs.candidates().isNotEmpty()
 
@@ -83,6 +99,7 @@ object CloudAi {
      */
     fun transcribeAudio(path: String, language: String = "es"): LocalAi.Transcript? {
         if (!canTranscribe) return null
+        lastRetryableFailure = false
         val source = File(path)
         if (!source.isFile || source.length() == 0L) {
             prefs.lastStatus = "Error Groq: el archivo de audio no existe o está vacío"
@@ -103,6 +120,7 @@ object CloudAi {
             }
             val reply = postTranscription(upload, language)
             if (reply.code !in 200..299) {
+                if (retryableStatus(reply.code)) lastRetryableFailure = true
                 val detail = reply.body.replace(Regex("\\s+"), " ").trim().take(160)
                 prefs.lastStatus = "Error Groq HTTP ${reply.code}" + (if (detail.isNotBlank()) ": $detail" else "")
                 Log.w(TAG, "groq transcription HTTP ${reply.code}")
@@ -117,6 +135,7 @@ object CloudAi {
                 prefs.lastStatus = "Error Groq: respuesta vacía"
                 return null
             }
+            lastRetryableFailure = false
             prefs.lastStatus = "OK (Groq · transcripción)"
             LocalAi.Transcript(language, text)
         } catch (e: OutOfMemoryError) {
@@ -124,6 +143,7 @@ object CloudAi {
             Log.w(TAG, "groq transcription: out of memory")
             null
         } catch (e: Exception) {
+            if (isRetryableException(e)) lastRetryableFailure = true
             Log.w(TAG, "groq transcription unavailable: ${e.javaClass.simpleName}")
             prefs.lastStatus = "Error Groq: ${errorBrief(e)}"
             null
@@ -218,16 +238,19 @@ object CloudAi {
         json: Boolean = false,
         maxTokens: Int = MAX_TOKENS,
     ): String? {
+        lastRetryableFailure = false
         for (p in prefs.candidates()) {
             val out = try {
                 call(p, systemPrompt, userContent, readTimeoutMs, json, maxTokens)
             } catch (e: Exception) {
+                if (isRetryableException(e)) lastRetryableFailure = true
                 Log.w(TAG, "${p.id} unavailable: ${e.javaClass.simpleName}")
                 prefs.lastStatus = "Error ${p.label}: ${e.javaClass.simpleName}" +
                     (e.message?.takeIf { it.isNotBlank() }?.let { ": " + it.take(120) } ?: "")
                 null
             }
             if (!out.isNullOrBlank()) {
+                lastRetryableFailure = false
                 prefs.lastStatus = "OK (${p.label})"
                 return out.trim()
             }
@@ -245,6 +268,7 @@ object CloudAi {
     ): String? {
         val reply = post(p, systemPrompt, userContent, readTimeoutMs, json = json, maxTokens = maxTokens)
         if (reply.code !in 200..299) {
+            if (retryableStatus(reply.code)) lastRetryableFailure = true
             val reason = when (reply.code) {
                 429 -> "429: Límite de cuota alcanzado"
                 503 -> "503: Servidor ocupado, reintenta"

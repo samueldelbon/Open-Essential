@@ -52,6 +52,7 @@ fun DetailScreen(nav: Nav, id: Long) {
     var editingTitle by remember { mutableStateOf(false) }
     var voiceTab by remember { mutableIntStateOf(0) }
     var sharing by remember { mutableStateOf(false) }
+    var deleteSourceOnComplete by remember(card.id) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(t.bg).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -161,6 +162,10 @@ fun DetailScreen(nav: Nav, id: Long) {
                     if (card.actions.isNotEmpty()) Block("Puntos de acción") { card.actions.forEach { Bullet(it) } }
                     if (card.keyMoments.isNotEmpty()) Block(if (card.type == TYPE_VOICE) "Momentos clave" else "Puntos clave") { card.keyMoments.forEach { Bullet(it) } }
                     if (!items.isNullOrEmpty()) Block("Sugerencias") {
+                        if (items!!.any { it.suggested && it.kind == "task" }) {
+                            BentoCheck("Eliminar captura al completar", deleteSourceOnComplete) { deleteSourceOnComplete = it }
+                            Spacer(Modifier.height(2.dp))
+                        }
                         items!!.forEach { it2 ->
                             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(8.dp).clip(CircleShape).background(if (it2.kind == "event") t.amber else t.text2))
@@ -171,11 +176,21 @@ fun DetailScreen(nav: Nav, id: Long) {
                                 }
                                 if (it2.suggested) {
                                     // Found by the AI: nothing is created and no reminder is set until tapped.
-                                    Pill("Añadir", { repo.confirmItem(it2.id)?.let { c -> com.craft.capturespace.data.Reminders.schedule(ctx, c) } }, filled = false)
+                                    Pill("Añadir", {
+                                        repo.confirmItem(it2.id, deleteSourceOnComplete)?.let { c ->
+                                            com.craft.capturespace.data.Reminders.schedule(ctx, c)
+                                        }
+                                    }, filled = false)
                                     Spacer(Modifier.width(4.dp))
                                     IconButton(Ico.Close, { repo.deleteItem(it2.id) }, description = "Descartar sugerencia")
                                 } else if (it2.kind == "event") IconButton(Ico.Calendar, { addToCalendar(ctx, it2) }, description = "Añadir al calendario")
-                                else Checkbox(it2.done, { v -> repo.updateItem(it2.copy(done = v)) })
+                                else Checkbox(it2.done, { v ->
+                                    repo.setItemDone(it2.id, v)
+                                    if (v) {
+                                        com.craft.capturespace.data.Reminders.cancel(ctx, it2.id)
+                                        if (it2.deleteSourceOnComplete) nav.pop()
+                                    } else com.craft.capturespace.data.Reminders.schedule(ctx, it2.copy(done = false))
+                                })
                             }
                         }
                     }
@@ -265,6 +280,20 @@ private fun AnalysisState(card: Card) {
         Status.UPDATING -> Row(Modifier.padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Pulse(); Spacer(Modifier.width(8.dp))
             Text("Actualizando… Las notas siguientes son del último análisis.", color = t.text2, fontSize = 14.sp)
+        }
+        Status.RETRYING -> {
+            val shape = RoundedCornerShape(14.dp)
+            Column(Modifier.padding(bottom = 16.dp).fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.amber, shape).padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Pulse(t.amber); Spacer(Modifier.width(8.dp))
+                    Text("REINTENTANDO...", color = t.amber, fontWeight = FontWeight.Medium, fontSize = 12.sp, letterSpacing = 1.sp)
+                }
+                card.error?.let { Text(it, color = t.text2, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+                Spacer(Modifier.height(10.dp))
+                Pill("Reintentar ahora", { Pipeline.reanalyse(ctx, card.id) }, filled = false)
+                Spacer(Modifier.height(6.dp))
+                Text("Se reintentará solo en segundo plano cuando haya conexión.", color = t.text3, fontSize = 12.sp)
+            }
         }
         Status.DONE -> card.error?.let { err ->
             // The last re-analysis failed: the notes shown are the earlier ones.

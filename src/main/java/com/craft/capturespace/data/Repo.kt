@@ -13,7 +13,7 @@ import java.nio.ByteOrder
 /** Days a deleted capture stays in Trash (the original shows the same 30-day rule). */
 const val TRASH_DAYS = 30
 
-private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 4) {
+private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE cards(
@@ -55,7 +55,9 @@ private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 4) {
                 location TEXT NOT NULL DEFAULT '',
                 done INTEGER NOT NULL DEFAULT 0,
                 created INTEGER NOT NULL,
-                suggested INTEGER NOT NULL DEFAULT 0)"""
+                suggested INTEGER NOT NULL DEFAULT 0,
+                source_capture_id TEXT,
+                delete_source_on_complete INTEGER NOT NULL DEFAULT 0)"""
         )
     }
 
@@ -73,6 +75,12 @@ private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 4) {
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE cards ADD COLUMN user_title INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE cards ADD COLUMN meta TEXT")
+        }
+        // Version 5: a task remembers the capture it came from and can delete it on completion.
+        // Each ALTER is guarded: an interrupted or already-partially-applied upgrade keeps working.
+        if (oldVersion < 5) {
+            runCatching { db.execSQL("ALTER TABLE items ADD COLUMN source_capture_id TEXT") }
+            runCatching { db.execSQL("ALTER TABLE items ADD COLUMN delete_source_on_complete INTEGER NOT NULL DEFAULT 0") }
         }
     }
 }
@@ -288,22 +296,42 @@ class Repo(private val ctx: Context) {
     fun addItem(
         kind: String, title: String, start: Long?, end: Long?, allDay: Boolean,
         location: String = "", cardId: Long? = null, suggested: Boolean = false,
+        sourceCaptureId: String? = null, deleteSourceOnComplete: Boolean = false,
     ): Long {
         val id = db.insert("items", null, ContentValues().apply {
             put("card_id", cardId); put("kind", kind); put("title", title.trim())
             put("start", start); put("end_time", end); put("all_day", if (allDay) 1 else 0)
             put("location", location); put("created", System.currentTimeMillis())
             put("suggested", if (suggested) 1 else 0)
+            put("source_capture_id", sourceCaptureId ?: cardId?.toString())
+            put("delete_source_on_complete", if (deleteSourceOnComplete) 1 else 0)
         })
         bump()
         return id
     }
 
     /** The person tapped to add a suggestion: it becomes a real task or event. */
-    fun confirmItem(id: Long): PlanItem? {
-        db.update("items", ContentValues().apply { put("suggested", 0) }, "id=?", arrayOf(id.toString()))
+    fun confirmItem(id: Long, deleteSourceOnComplete: Boolean? = null): PlanItem? {
+        db.update("items", ContentValues().apply {
+            put("suggested", 0)
+            if (deleteSourceOnComplete != null) put("delete_source_on_complete", if (deleteSourceOnComplete) 1 else 0)
+        }, "id=?", arrayOf(id.toString()))
         bump()
         return item(id)
+    }
+
+    /**
+     * Marks a task done/undone. When a task marked done asked to delete its source capture,
+     * the capture row and its media file on disk are removed as well.
+     */
+    fun setItemDone(id: Long, done: Boolean): PlanItem? {
+        val current = item(id) ?: return null
+        updateItem(current.copy(done = done))
+        if (done && current.kind == "task" && current.deleteSourceOnComplete) {
+            val captureId = current.sourceCaptureId?.toLongOrNull() ?: current.cardId
+            if (captureId != null && captureId > 0) deleteForever(captureId)
+        }
+        return current.copy(done = done)
     }
 
     /** Suggestions found in captures that the person hasn't added or dismissed yet. */
@@ -316,6 +344,8 @@ class Repo(private val ctx: Context) {
             put("kind", item.kind); put("title", item.title); put("start", item.start)
             put("end_time", item.end); put("all_day", if (item.allDay) 1 else 0)
             put("location", item.location); put("done", if (item.done) 1 else 0)
+            put("source_capture_id", item.sourceCaptureId ?: item.cardId?.toString())
+            put("delete_source_on_complete", if (item.deleteSourceOnComplete) 1 else 0)
         }, "id=?", arrayOf(item.id.toString()))
         bump()
     }
@@ -350,7 +380,8 @@ class Repo(private val ctx: Context) {
     // ---------- helpers ----------
 
     private fun Cursor.str(name: String): String = getString(getColumnIndexOrThrow(name)) ?: ""
-    private fun Cursor.strOrNull(name: String): String? = getColumnIndexOrThrow(name).let { if (isNull(it)) null else getString(it) }
+    private fun Cursor.strOrNull(name: String): String? = getColumnIndex(name).let { if (it < 0 || isNull(it)) null else getString(it) }
+    private fun Cursor.bool(name: String, d: Boolean = false): Boolean = getColumnIndex(name).let { if (it < 0) d else getInt(it) == 1 }
     private fun Cursor.getStringOrNull(i: Int): String? = if (isNull(i)) null else getString(i)
     private fun Cursor.lng(name: String): Long = getLong(getColumnIndexOrThrow(name))
     private fun Cursor.lngOrNull(name: String): Long? = getColumnIndexOrThrow(name).let { if (isNull(it)) null else getLong(it) }
@@ -378,6 +409,8 @@ class Repo(private val ctx: Context) {
         start = lngOrNull("start"), end = lngOrNull("end_time"), allDay = lng("all_day") == 1L,
         location = str("location"), done = lng("done") == 1L, created = lng("created"),
         suggested = lng("suggested") == 1L,
+        sourceCaptureId = strOrNull("source_capture_id") ?: lngOrNull("card_id")?.toString(),
+        deleteSourceOnComplete = bool("delete_source_on_complete"),
     )
 
     companion object {

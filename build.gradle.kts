@@ -98,6 +98,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    // Background retry of AI analysis with exponential backoff (HTTP 429/503, timeout, network).
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation(project(":whisper"))
     // PDF text extraction (Apache License 2.0); scanned pages go through the picture path instead.

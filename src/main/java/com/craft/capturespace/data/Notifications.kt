@@ -71,6 +71,23 @@ object Notifications {
         ctx.getSystemService(NotificationManager::class.java).notify(1000 + card.id.toInt(), n)
     }
 
+    /** Brief confirmation after an explicit reminder/task or event was created automatically. */
+    fun autoCreated(ctx: Context, isEvent: Boolean, detail: String) {
+        if (!canPost(ctx)) return
+        val title = if (isEvent) "Evento creado" else "Recordatorio creado"
+        val n = builder(ctx, CH_READY)
+            .setContentTitle(title)
+            .setContentText(detail)
+            .setContentIntent(PendingIntent.getActivity(
+                ctx, if (isEvent) 2102 else 2101,
+                Intent(ctx, MainActivity::class.java).putExtra("open", "tasks").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            ))
+            .setAutoCancel(true)
+            .build()
+        ctx.getSystemService(NotificationManager::class.java).notify(if (isEvent) 2102 else 2101, n)
+    }
+
     /** The persistent "notification shortcut": quick capture from the notification shade. */
     fun showShortcut(ctx: Context) {
         if (!canPost(ctx)) return
@@ -167,7 +184,7 @@ class ReminderReceiver : BroadcastReceiver() {
             }
             ACTION_DONE -> {
                 val id = intent.getLongExtra("item", -1)
-                app.repo.item(id)?.let { app.repo.updateItem(it.copy(done = true)) }
+                app.repo.setItemDone(id, true)
                 ctx.getSystemService(NotificationManager::class.java).cancel(5000 + id.toInt())
             }
         }
