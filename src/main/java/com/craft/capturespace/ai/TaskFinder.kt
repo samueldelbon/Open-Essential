@@ -36,19 +36,34 @@ object TaskFinder {
             """turno|turnos|cita|reunión|reunion|clase|clases|guardia|entrenamiento|partido|examen|compromiso|evento)\b"""
     )
     private val asks = Regex(
-        """(?i)\b(pon(?:me|er|ga)?|crea(?:me)?|añade|agrega|programa|establece|recuérdame|recuerdame|recordar)\b"""
+        """(?i)\b(pon(?:me|er|ga)?|crea(?:me)?|añade|anade|agrega|programa|establece|recuérdame|recuerdame|recordar|avísame|avisame|""" +
+            """guarda(?:me)?|guardo|guardar|anota(?:me)?|anoto|anotar|apunta(?:me)?|apunto|apuntar)\b"""
     )
-    private val rememberAsk = Regex("""(?i)\b(recuérdame|recuerdame|recordatorio)\b""")
+    private val rememberAsk = Regex("""(?i)\b(recuérdame|recuerdame|recordatorio|avísame|avisame)\b""")
     /** Explicit command to create something, not just a mention of a date or a plan. */
     private val explicitCommand = Regex(
-        """(?i)(?:\b(?:recuérdame|recuerdame|recordarme|que\s+me\s+recuerdes|agéndame|agendame|agendar)\b|""" +
+        """(?i)(?:\b(?:recuérdame|recuerdame|recordarme|que\s+me\s+recuerdes|avísame|avisame|agéndame|agendame|agendar)\b|""" +
             """(?:^|[.!?;]\s*|\b(?:por\s+favor|oye|vale)\s+)agenda\b|""" +
-            """\b(?:crea|crear|créame|creame|añade|anade|añádeme|anádeme|agrega|agrégame|agregame|pon|ponme|programa|programame)\b""" +
+            """\b(?:crea|crear|créame|creame|añade|anade|añádeme|anádeme|agrega|agrégame|agregame|pon|ponme|programa|programame|""" +
+            """guarda|guardo|guardar|guárdame|guardame|anota|anoto|anotar|anótame|anotame|apunta|apunto|apuntar|apúntame|apuntame)\b""" +
             """(?:\s+\S+){0,3}?\s+(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma|aviso)\b)"""
     )
     private val commandTitle = Regex(
-        """(?i)^(?:crea(?:me)?|crear|añade(?:me)?|anade(?:me)?|añadir|agrega(?:me)?|agregar|pon(?:me)?|poner|programa(?:me)?|agendar|agenda|agéndame|agendame|reserva(?:me)?)\s+""" +
-            """(?:(?:un|una|el|la|mi)\s+)?(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma|aviso)\s*(?:(?:de|para|que)\s+)?"""
+        """(?i)^(?:crea(?:me)?|crear|añade(?:me)?|anade(?:me)?|añadir|agrega(?:me)?|agregar|pon(?:me)?|poner|programa(?:me)?|""" +
+            """guarda(?:me)?|guardo|guardar|guárdame|guardame|anota(?:me)?|anoto|anotar|anótame|anotame|apunta(?:me)?|apunto|apuntar|apúntame|apuntame|""" +
+            """agendar|agenda|agéndame|agendame|reserva(?:me)?)\s+""" +
+            """(?:(?:un|una|el|la|mi)\s+)?(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma|aviso)\s*""" +
+            """(?:(?:de|del|para|que)\s*[:\-]?\s*)?"""
+    )
+    /** A sentence that is only the command wrapper ("Guardo un evento de", "Anota un recordatorio"). */
+    private val commandIntro = Regex(
+        """(?i)^(?:(?:oye|eh|vale|bueno|por\s+favor)[, ]+)?(?:""" +
+            """(?:recuérdame|recuerdame|recordarme|avísame|avisame|agéndame|agendame|agenda)\b(?:\s+(?:que|de|para))?\s*""" +
+            """|(?:crea(?:me)?|crear|añade(?:me)?|anade(?:me)?|añadir|agrega(?:me)?|agregar|pon(?:me)?|poner|programa(?:me)?|""" +
+            """guarda(?:me)?|guardo|guardar|guárdame|guardame|anota(?:me)?|anoto|anotar|anótame|anotame|apunta(?:me)?|apunto|apuntar|apúntame|apuntame)\s+""" +
+            """(?:(?:un|una|el|la|mi)\s+)?(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma|aviso)\s*(?:(?:de|del|para|que|a)\b)?\s*""" +
+            """|(?:recuérdame|recuerdame|recordarme|avísame|avisame)\s+""" +
+            """)(?:[.!?;,:]|\s)*$"""
     )
     private val alarmNoun = Regex("""(?i)\b(alarma|recordatorio)\b""")
     private val timeA = Regex("""(?i)\b(?:a\s+las?\s+)(\d{1,2})(?::(\d{2}))?\b""")
@@ -91,10 +106,15 @@ object TaskFinder {
                 }
                 else -> continue
             }
-            if (pending.title.isNotBlank()) out.putIfAbsent(TextSearch.normalise(pending.title), pending)
+            if (pending.title.isNotBlank() && !isCommandIntro(pending.title)) {
+                out.putIfAbsent(TextSearch.normalise(pending.title), pending)
+            }
         }
         return out.values.toList()
     }
+
+    /** True for a leftover command wrapper such as "Guardo un evento de" with no real content. */
+    fun isCommandIntro(text: String): Boolean = commandIntro.matches(text.trim())
 
     /**
      * A picture's notes often put the date in one line ("Turno del domingo") and the hours in the
@@ -129,15 +149,20 @@ object TaskFinder {
     }
 
     /** Removes the command phrase from a model title ("Recuérdame llamar a Ana" -> "Llamar a Ana"). */
-    fun cleanCommandTitle(raw: String): String = title(raw)
+    fun cleanCommandTitle(raw: String): String {
+        val original = raw.trim().trimEnd('.', '!', '?', ';', ',', ':')
+        if (original.isEmpty() || isCommandIntro(original)) return ""
+        val cleaned = title(original, fallbackOriginal = false)
+        return if (cleaned.isBlank() || isCommandIntro(cleaned)) "" else cleaned
+    }
 
-    private fun title(raw: String, stripLead: Boolean = false): String {
+    private fun title(raw: String, stripLead: Boolean = false, fallbackOriginal: Boolean = true): String {
         val original = raw.trim().trimEnd('.', '!', '?', ';', ',', ':')
         var t = original
         t = t.replace(Regex("""(?i)^(oye|eh|vale|bueno|por\s+favor)[, ]+"""), "")
-        t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|recordarme)\s+(?:que\s+)?(?:me\s+recuerdes\s+)?(?:que\s+)?(?:me\s+)?(?=(?:de|para)\s+)"""), "")
-        t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|que\s+me\s+recuerdes|recordarme)\s+(?:que\s+)?(?:me\s+)?(?:de|para)\s+"""), "")
-        t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|que\s+me\s+recuerdes|recordarme)\s+(?:que\s+)?"""), "")
+        t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|recordarme|avísame|avisame)\s+(?:que\s+)?(?:me\s+recuerdes\s+)?(?:que\s+)?(?:me\s+)?(?=(?:de|para)\s+)"""), "")
+        t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|que\s+me\s+recuerdes|recordarme|avísame|avisame)\s+(?:que\s+)?(?:me\s+)?(?:de|para)\s+"""), "")
+        t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|que\s+me\s+recuerdes|recordarme|avísame|avisame)\s+(?:que\s+)?"""), "")
         t = t.replace(commandTitle, "")
         t = t.replace(Regex("""(?i)^(agenda|agéndame|agendame)\s+(?:que\s+|de\s+|para\s+)?(?:me\s+)?(?=(?:un|una|el|la|mi)\s+(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma)\b)"""), "")
         t = t.replace(Regex("""(?i)^(agenda|agéndame|agendame)\s+"""), "")
@@ -149,11 +174,13 @@ object TaskFinder {
             )
         }
         t = t.replace(Regex("""\s+"""), " ").trim()
+        // Any connector left alone after the command ("Guardo un evento de") is residue, not a title.
+        if (t.matches(Regex("""(?i)^(de|del|para|que|a)(?:\s+[:\-])?[\s:,-]*$"""))) t = ""
         // "Pon una alarma a las 10": removing the command and time leaves nothing useful, so keep
         // the original sentence as the task title instead of losing the reminder.
-        if (t.isBlank()) t = original
+        if (t.isBlank() && fallbackOriginal) t = original
         if (t.length > 140) t = t.take(140).substringBeforeLast(' ').trimEnd() + "…"
-        return t.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+        return if (t.isBlank()) "" else t.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
     }
 
     private fun due(sentence: String, now: LocalDateTime, nearbyTime: LocalTime? = null): String {

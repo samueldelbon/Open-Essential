@@ -22,6 +22,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -281,7 +283,16 @@ fun Chip(text: String, selected: Boolean = false, onClick: (() -> Unit)? = null)
 
 /** Pill button; filled = the main action. */
 @Composable
-fun Pill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, filled: Boolean = true, danger: Boolean = false, enabled: Boolean = true) {
+fun Pill(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    filled: Boolean = true,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+    maxLines: Int = Int.MAX_VALUE,
+    softWrap: Boolean = true,
+) {
     val t = LocalTones.current
     val bg = when {
         danger -> Palette.Red
@@ -300,7 +311,50 @@ fun Pill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, fille
             .clickable(enabled = enabled) { Haptics.tap(ctx); onClick() }
             .padding(horizontal = 20.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
-    ) { Text(text, color = fg, fontWeight = FontWeight.Medium, fontSize = 14.sp) }
+    ) {
+        Text(
+            text, color = fg, fontWeight = FontWeight.Medium, fontSize = 14.sp,
+            maxLines = maxLines, softWrap = softWrap,
+            overflow = if (maxLines == 1) TextOverflow.Ellipsis else TextOverflow.Clip,
+        )
+    }
+}
+
+/** Bento switch with strong contrast: iOS green/grey track with a white thumb in light mode. */
+@Composable
+fun SpaceSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val t = LocalTones.current
+    val colors = if (t.dark) {
+        SwitchDefaults.colors(
+            checkedThumbColor = t.bg,
+            checkedTrackColor = t.text,
+            checkedBorderColor = t.text,
+            uncheckedThumbColor = t.text3,
+            uncheckedTrackColor = t.chip,
+            uncheckedBorderColor = t.border,
+        )
+    } else {
+        SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = Color(0xFF34C759),
+            checkedBorderColor = Color(0xFF34C759),
+            uncheckedThumbColor = Color.White,
+            uncheckedTrackColor = Color(0xFFC7C7CC),
+            uncheckedBorderColor = Color(0xFFAEAEB2),
+        )
+    }
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+        colors = colors,
+    )
 }
 
 @Composable

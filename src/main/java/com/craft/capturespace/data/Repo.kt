@@ -13,7 +13,7 @@ import java.nio.ByteOrder
 /** Days a deleted capture stays in Trash (the original shows the same 30-day rule). */
 const val TRASH_DAYS = 30
 
-private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 5) {
+private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE cards(
@@ -57,7 +57,8 @@ private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 5) {
                 created INTEGER NOT NULL,
                 suggested INTEGER NOT NULL DEFAULT 0,
                 source_capture_id TEXT,
-                delete_source_on_complete INTEGER NOT NULL DEFAULT 0)"""
+                delete_source_on_complete INTEGER NOT NULL DEFAULT 0,
+                calendar_event_id INTEGER)"""
         )
     }
 
@@ -82,11 +83,15 @@ private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 5) {
             runCatching { db.execSQL("ALTER TABLE items ADD COLUMN source_capture_id TEXT") }
             runCatching { db.execSQL("ALTER TABLE items ADD COLUMN delete_source_on_complete INTEGER NOT NULL DEFAULT 0") }
         }
+        // Version 6: events synced to the phone calendar remember their CalendarContract id.
+        if (oldVersion < 6) {
+            runCatching { db.execSQL("ALTER TABLE items ADD COLUMN calendar_event_id INTEGER") }
+        }
     }
 }
 
 class Repo(private val ctx: Context) {
-    private val db: SQLiteDatabase = Db(ctx).writableDatabase
+    private var db: SQLiteDatabase = Db(ctx).writableDatabase
 
     /** Bumped on every change so screens reload. */
     val changes = MutableStateFlow(0)
@@ -185,6 +190,7 @@ class Repo(private val ctx: Context) {
     }
 
     fun moveToTrash(id: Long) {
+        deleteCalendarEventsForCard(id)
         update(id, ContentValues().apply { put("deleted_at", System.currentTimeMillis()) })
         db.delete("items", "card_id=?", arrayOf(id.toString()))
         bump()
@@ -198,6 +204,7 @@ class Repo(private val ctx: Context) {
             // Pictures made for the card: a document's cover, a link's preview picture.
             listOfNotNull(Meta.doc(c.meta)?.cover, Meta.link(c.meta)?.image).forEach { File(it).delete() }
         }
+        deleteCalendarEventsForCard(id)
         db.delete("cards", "id=?", arrayOf(id.toString()))
         db.delete("card_collections", "card_id=?", arrayOf(id.toString()))
         db.delete("items", "card_id=?", arrayOf(id.toString()))
@@ -297,6 +304,7 @@ class Repo(private val ctx: Context) {
         kind: String, title: String, start: Long?, end: Long?, allDay: Boolean,
         location: String = "", cardId: Long? = null, suggested: Boolean = false,
         sourceCaptureId: String? = null, deleteSourceOnComplete: Boolean = false,
+        calendarEventId: Long? = null,
     ): Long {
         val id = db.insert("items", null, ContentValues().apply {
             put("card_id", cardId); put("kind", kind); put("title", title.trim())
@@ -305,7 +313,16 @@ class Repo(private val ctx: Context) {
             put("suggested", if (suggested) 1 else 0)
             put("source_capture_id", sourceCaptureId ?: cardId?.toString())
             put("delete_source_on_complete", if (deleteSourceOnComplete) 1 else 0)
+            put("calendar_event_id", calendarEventId)
         })
+        // A real event (manual or auto-created, not a suggestion) syncs to the phone calendar.
+        if (kind == "event" && !suggested && calendarEventId == null && CalendarSync.shouldSync(ctx)) {
+            item(id)?.let { added ->
+                CalendarSync.insertEvent(ctx, added)?.let { eventId ->
+                    db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString()))
+                }
+            }
+        }
         bump()
         return id
     }
@@ -317,7 +334,20 @@ class Repo(private val ctx: Context) {
             if (deleteSourceOnComplete != null) put("delete_source_on_complete", if (deleteSourceOnComplete) 1 else 0)
         }, "id=?", arrayOf(id.toString()))
         bump()
+        item(id)?.let { current ->
+            if (current.kind == "event" && current.calendarEventId == null && CalendarSync.shouldSync(ctx)) {
+                CalendarSync.insertEvent(ctx, current)?.let { eventId ->
+                    db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString()))
+                    bump()
+                }
+            }
+        }
         return item(id)
+    }
+
+    fun setCalendarEventId(id: Long, eventId: Long?) {
+        db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString()))
+        bump()
     }
 
     /**
@@ -340,19 +370,42 @@ class Repo(private val ctx: Context) {
             .use { c -> buildList { while (c.moveToNext()) add(c.toItem()) } }
 
     fun updateItem(item: PlanItem) {
+        var eventId = item.calendarEventId
+        // Converting an event back to a task removes it from the phone calendar.
+        if (item.kind != "event" && eventId != null) {
+            CalendarSync.deleteEvent(ctx, eventId)
+            eventId = null
+        } else if (item.kind == "event") {
+            if (eventId != null) {
+                CalendarSync.updateEvent(ctx, item)
+            } else if (CalendarSync.shouldSync(ctx)) {
+                eventId = CalendarSync.insertEvent(ctx, item)
+            }
+        }
         db.update("items", ContentValues().apply {
             put("kind", item.kind); put("title", item.title); put("start", item.start)
             put("end_time", item.end); put("all_day", if (item.allDay) 1 else 0)
             put("location", item.location); put("done", if (item.done) 1 else 0)
             put("source_capture_id", item.sourceCaptureId ?: item.cardId?.toString())
             put("delete_source_on_complete", if (item.deleteSourceOnComplete) 1 else 0)
+            put("calendar_event_id", eventId)
         }, "id=?", arrayOf(item.id.toString()))
         bump()
     }
 
     fun deleteItem(id: Long) {
+        item(id)?.let { current ->
+            if (current.calendarEventId != null) CalendarSync.deleteEvent(ctx, current.calendarEventId)
+        }
         db.delete("items", "id=?", arrayOf(id.toString()))
         bump()
+    }
+
+    private fun deleteCalendarEventsForCard(cardId: Long) {
+        db.rawQuery("SELECT calendar_event_id FROM items WHERE card_id=? AND calendar_event_id IS NOT NULL", arrayOf(cardId.toString()))
+            .use { c ->
+                while (c.moveToNext()) CalendarSync.deleteEvent(ctx, c.getLong(0))
+            }
     }
 
     fun item(id: Long): PlanItem? =
@@ -373,9 +426,50 @@ class Repo(private val ctx: Context) {
             .use { c -> buildList { while (c.moveToNext()) add(c.toItem()) } }
 
     fun deleteItemsForCard(cardId: Long) {
+        deleteCalendarEventsForCard(cardId)
         db.delete("items", "card_id=?", arrayOf(cardId.toString()))
         bump()
     }
+
+    // ---------- backup ----------
+
+    /** Flushes the SQLite WAL so space.db is a complete, self-contained file. */
+    fun checkpointWal() {
+        runCatching {
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+        }
+    }
+
+    fun databaseFile(): File = ctx.getDatabasePath("space.db")
+
+    /** Closes the open database, replaces space.db with [source] and reopens it (running migrations). */
+    fun replaceDatabase(source: File): Boolean {
+        val target = databaseFile()
+        val backup = File(target.path + ".restore-bak")
+        return try {
+            runCatching { db.close() }
+            if (target.exists()) target.copyTo(backup, overwrite = true)
+            target.parentFile?.mkdirs()
+            File(target.path + "-wal").delete()
+            File(target.path + "-shm").delete()
+            source.copyTo(target, overwrite = true)
+            db = Db(ctx).writableDatabase
+            backup.delete()
+            bump()
+            true
+        } catch (_: Exception) {
+            runCatching {
+                if (backup.exists()) backup.copyTo(target, overwrite = true)
+                File(target.path + "-wal").delete()
+                File(target.path + "-shm").delete()
+                db = Db(ctx).writableDatabase
+            }
+            backup.delete()
+            false
+        }
+    }
+
+    fun notifyDataChanged() = bump()
 
     // ---------- helpers ----------
 
@@ -411,6 +505,9 @@ class Repo(private val ctx: Context) {
         suggested = lng("suggested") == 1L,
         sourceCaptureId = strOrNull("source_capture_id") ?: lngOrNull("card_id")?.toString(),
         deleteSourceOnComplete = bool("delete_source_on_complete"),
+        calendarEventId = getColumnIndex("calendar_event_id").let { i ->
+            if (i < 0 || isNull(i)) null else getLong(i)
+        },
     )
 
     companion object {

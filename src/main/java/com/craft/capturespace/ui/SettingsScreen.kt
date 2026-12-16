@@ -1,5 +1,6 @@
 package com.craft.capturespace.ui
 
+import android.Manifest
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Context
@@ -11,7 +12,10 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings as SysSettings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -41,14 +46,16 @@ import com.craft.capturespace.ai.CloudAi
 import com.craft.capturespace.ai.LocalAi
 import com.craft.capturespace.ai.Pipeline
 import com.craft.capturespace.capture.CaptureActivity
+import com.craft.capturespace.data.Backup
+import com.craft.capturespace.data.CalendarSync
 import com.craft.capturespace.data.CloudPrefs
 import com.craft.capturespace.data.Notifications
 import com.craft.capturespace.data.Reminders
 import com.craft.capturespace.shortcuts.CaptureTile
 import com.craft.capturespace.shortcuts.KeyService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
@@ -98,6 +105,58 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
     var groqStatus by remember(tick) { mutableStateOf(cloud.groqStatus) }
     var openrouterStatus by remember(tick) { mutableStateOf(cloud.openrouterStatus) }
     var testingCloud by remember { mutableStateOf(false) }
+
+    // Calendar sync state and permissions (READ_CALENDAR / WRITE_CALENDAR).
+    var calendarSync by remember { mutableStateOf(s.calendarSync) }
+    var calendarId by remember { mutableStateOf(s.calendarId) }
+    var calendars by remember { mutableStateOf<List<CalendarSync.CalendarInfo>>(emptyList()) }
+    val calendarPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (!CalendarSync.hasPermissions(ctx)) {
+            calendarSync = false
+            s.calendarSync = false
+        }
+        tick++
+    }
+    LaunchedEffect(tick) {
+        calendars = if (CalendarSync.hasPermissions(ctx)) {
+            withContext(Dispatchers.IO) { CalendarSync.listCalendars(ctx.applicationContext) }
+        } else emptyList()
+        if (calendars.isNotEmpty() && calendars.none { it.id == calendarId }) {
+            calendarId = calendars.first().id
+            s.calendarId = calendarId
+        }
+    }
+
+    // Native backup/export and restore/import through Android's document picker.
+    var backupBusy by remember { mutableStateOf(false) }
+    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null && !backupBusy) {
+            backupBusy = true
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { Backup.exportBackup(ctx.applicationContext, uri) }
+                backupBusy = false
+                Toast.makeText(ctx, if (ok) "Respaldo exportado." else "No se pudo exportar el respaldo.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !backupBusy) {
+            backupBusy = true
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { Backup.importBackup(ctx.applicationContext, uri) }
+                backupBusy = false
+                Toast.makeText(
+                    ctx,
+                    if (ok) "Respaldo importado." else "No se pudo importar el respaldo.",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                if (ok) {
+                    tick++
+                    (ctx as? android.app.Activity)?.recreate()
+                }
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(t.bg)) {
         TopBar("Ajustes", nav)
@@ -213,16 +272,26 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                     // Android 13+ blocks accessibility for apps installed from a file until the
                     // person allows it themselves in App info. This only explains Android's own steps.
                     Spacer(Modifier.height(8.dp))
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.YellowTint).padding(12.dp)) {
-                        Text("¿Ves \"Acceso denegado a la aplicación\" o \"Ajuste restringido\"?", color = Palette.InputText, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                        Text(RESTRICTED_STEPS, color = Palette.InputText, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                        Row(Modifier.padding(top = 8.dp)) {
-                            Pill("Abrir información de la app", {
-                                open(ctx, Intent(SysSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)))
-                            })
-                            Spacer(Modifier.width(8.dp))
-                            Pill("Accesibilidad", { open(ctx, Intent(SysSettings.ACTION_ACCESSIBILITY_SETTINGS)) }, filled = false)
-                        }
+                    val infoShape = RoundedCornerShape(12.dp)
+                    Column(
+                        Modifier.fillMaxWidth().clip(infoShape)
+                            .background(t.amber.copy(alpha = if (t.dark) 0.14f else 0.12f))
+                            .border(1.dp, t.amber.copy(alpha = 0.45f), infoShape)
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            "¿Ves \"Acceso denegado a la aplicación\" o \"Ajuste restringido\"?",
+                            color = t.text, fontWeight = FontWeight.Medium, fontSize = 13.sp
+                        )
+                        Text(RESTRICTED_STEPS, color = t.text2, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Pill("Abrir información de la app", {
+                            open(ctx, Intent(SysSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)))
+                        }, Modifier.fillMaxWidth(), filled = true, maxLines = 1, softWrap = false)
+                        Spacer(Modifier.height(8.dp))
+                        Pill("Accesibilidad", {
+                            open(ctx, Intent(SysSettings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }, Modifier.fillMaxWidth(), filled = false, maxLines = 1, softWrap = false)
                     }
                 }
                 if (disclose) A11yDisclosureDialog(
@@ -306,11 +375,82 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                 Toggle("Mostrar filtros en la biblioteca", "Filtros de Capturas de pantalla, Voz, Notas y Enlaces encima de tus capturas.", filters) { filters = it; s.showFilters = it }
             }
 
+            // ---------------- Calendar ----------------
+            Group("Calendario") {
+                Toggle(
+                    "Sincronizar eventos automáticamente",
+                    "Inserta los eventos en el calendario del teléfono y los elimina al borrarlos aquí.",
+                    calendarSync,
+                ) { on ->
+                    calendarSync = on
+                    s.calendarSync = on
+                    if (on && !CalendarSync.hasPermissions(ctx)) {
+                        calendarPerm.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                    }
+                }
+                if (!CalendarSync.hasPermissions(ctx)) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Permite el acceso al calendario para consultar los calendarios locales y sincronizar eventos.",
+                        color = t.text2, fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Pill("Permitir acceso al calendario", {
+                        calendarPerm.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                    }, Modifier.fillMaxWidth(), filled = false, maxLines = 1, softWrap = false)
+                } else if (calendars.isEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("No se encontró ningún calendario local en este teléfono.", color = t.text2, fontSize = 12.sp)
+                } else {
+                    val options = calendars.map { it.id.toString() to it.label }
+                    val selected = calendars.firstOrNull { it.id == calendarId }?.id?.toString()
+                        ?: calendars.first().id.toString()
+                    Spacer(Modifier.height(4.dp))
+                    Choice("Calendario local", selected, options) { picked ->
+                        calendarId = picked.toLongOrNull() ?: -1L
+                        s.calendarId = calendarId
+                    }
+                }
+                Text(
+                    "Los eventos creados a mano, aceptados desde una sugerencia o creados por voz se añaden directamente al calendario elegido.",
+                    color = t.text3, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+
             // ---------------- Storage ----------------
             Group("Almacenamiento") {
                 Text("Todo permanece en este teléfono.", color = t.text2, fontSize = 13.sp)
                 Spacer(Modifier.height(8.dp))
                 ActionRow("Papelera", "Las capturas eliminadas permanecen aquí durante 30 días.", "Abrir") { nav.push(Screen.Trash) }
+            }
+
+            // ---------------- Backup and migration ----------------
+            Group("Respaldo y migración") {
+                Text(
+                    "Exporta la base de datos, tus capturas y tus preferencias y claves de API a un archivo .zip, o restáuralos desde uno.",
+                    color = t.text2, fontSize = 12.sp, lineHeight = 17.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Pill(
+                    if (backupBusy) "Exportando..." else "Exportar respaldo",
+                    {
+                        if (!backupBusy) {
+                            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+                            exportBackup.launch("open-essential-backup-$stamp.zip")
+                        }
+                    },
+                    Modifier.fillMaxWidth(), filled = false, enabled = !backupBusy,
+                    maxLines = 1, softWrap = false,
+                )
+                Spacer(Modifier.height(8.dp))
+                Pill(
+                    "Importar respaldo",
+                    {
+                        if (!backupBusy) importBackup.launch(arrayOf("application/zip", "application/octet-stream"))
+                    },
+                    Modifier.fillMaxWidth(), filled = false, enabled = !backupBusy,
+                    maxLines = 1, softWrap = false,
+                )
             }
 
             Group("Acerca de") {
@@ -335,7 +475,11 @@ private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
     val t = LocalTones.current
     Spacer(Modifier.height(18.dp))
     SectionLabel(title, Modifier.padding(start = 4.dp, bottom = 8.dp))
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(t.card).padding(16.dp), content = content)
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape).padding(16.dp),
+        content = content,
+    )
 }
 
 @Composable
@@ -349,7 +493,7 @@ private fun Toggle(title: String, sub: String?, value: Boolean, onChange: (Boole
             sub?.let { Text(it, color = t.text3, fontSize = 12.sp) }
         }
         Spacer(Modifier.width(10.dp))
-        Switch(value, change, colors = SwitchDefaults.colors(checkedTrackColor = t.text, checkedThumbColor = t.bg))
+        SpaceSwitch(value, change)
     }
 }
 
@@ -357,10 +501,23 @@ private fun Toggle(title: String, sub: String?, value: Boolean, onChange: (Boole
 private fun Choice(title: String, value: String, options: List<Pair<String, String>>, onPick: (String) -> Unit) {
     val t = LocalTones.current
     var open by remember { mutableStateOf(false) }
+    val pillShape = RoundedCornerShape(50)
     Box {
-        Row(Modifier.fillMaxWidth().clickable { open = true }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = t.text, modifier = Modifier.weight(1f))
-            Text(options.firstOrNull { it.first == value }?.second ?: value, color = t.text2, fontSize = 13.sp)
+        Row(Modifier.fillMaxWidth().clickable { open = true }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = t.text, modifier = Modifier.weight(1f).padding(end = 8.dp))
+            Row(
+                Modifier.clip(pillShape).background(t.chip).border(1.dp, t.border, pillShape)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    options.firstOrNull { it.first == value }?.second ?: value,
+                    color = t.text2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 150.dp),
+                )
+                Text("▾", color = t.text3, fontSize = 12.sp, maxLines = 1)
+            }
         }
         DropdownMenu(open, { open = false }) {
             options.forEach { (k, label) ->

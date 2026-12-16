@@ -328,8 +328,11 @@ object Pipeline {
             "En una foto de un horario, un turno o un calendario, incluye cada turno, cita o clase como un evento con su fecha: " +
             "por ejemplo, \"el domingo 10 a 18\" → start con la fecha ISO del próximo domingo a las 10:00 y end ese mismo día a las 18:00.\n" +
             "- \"autoCreate\": solo true cuando el texto o audio pide explícitamente crear el recordatorio, la tarea o el evento " +
-            "(\"recuérdame…\", \"crea un recordatorio…\", \"crea un evento…\", \"agenda…\" o similar); false si es una mención implícita. " +
-            "Cuando autoCreate sea true, escribe \"title\" limpio, sin la muletilla del comando (\"recuérdame llamar a Ana\" → \"Llamar a Ana\").\n" +
+            "(\"recuérdame…\", \"crea un recordatorio…\", \"crea un evento…\", \"agenda…\", \"guarda un evento…\", \"guardo un evento…\", " +
+            "\"anota un evento…\", \"guarda un recordatorio…\", \"pon un recordatorio…\", \"avísame…\" o similar); false si es una mención implícita. " +
+            "Cuando autoCreate sea true, escribe \"title\" limpio, sin la muletilla del comando (\"recuérdame llamar a Ana\" → \"Llamar a Ana\", " +
+            "\"Guardo un evento de reunión mañana\" → \"Reunión\"). NUNCA crees una tarea o un evento adicional con la frase introductoria del comando " +
+            "ni con fragmentos como \"Guardo un evento de\": crea una sola entrada con el contenido real.\n" +
             "No inventes tareas, recordatorios ni fechas que el contenido no diga: si no hay ninguno, deja las listas vacías."
 
     /**
@@ -740,7 +743,8 @@ object Pipeline {
         listOfNotNull(o.optJSONArray("tasks"), o.optJSONArray("reminders")).forEach { list ->
             list.objects().forEach { t ->
                 val title = TaskFinder.cleanCommandTitle(NotesCleaner.text(t.optString("title")))
-                if (title.isEmpty() || NotesCleaner.isFiller(title) || !seen.add("task:" + title.lowercase(Locale.ROOT))) return@forEach
+                if (title.isEmpty() || TaskFinder.isCommandIntro(title) || NotesCleaner.isFiller(title) ||
+                    !seen.add("task:" + title.lowercase(Locale.ROOT))) return@forEach
                 val due = check.task(t.optString("due").ifBlank { t.optString("start") })
                 val auto = shouldAutoCreate(t.optBoolean("autoCreate", false), title)
                 addPlanItem("task", title, due?.first, null, due?.second ?: false, "", auto)
@@ -748,7 +752,7 @@ object Pipeline {
         }
         o.optJSONArray("events").objects().forEach { e ->
             val title = TaskFinder.cleanCommandTitle(NotesCleaner.text(e.optString("title")))
-            if (title.isEmpty() || !seen.add("event:" + title.lowercase(Locale.ROOT))) return@forEach
+            if (title.isEmpty() || TaskFinder.isCommandIntro(title) || !seen.add("event:" + title.lowercase(Locale.ROOT))) return@forEach
             val start = check.event(e.optString("start"))
             val end = parseWhen(e.optString("end"), zone)?.takeIf { start != null && !start.second }
             val allDay = start?.second ?: false
@@ -989,7 +993,7 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
 - "action_items": solo cosas que el propio contenido pida hacer a alguien (una fecha límite, un recordatorio, una petición, una reserva). Si no pide nada, [].
 - "tasks": las mismas acciones como {"title": ..., "due": "yyyy-MM-ddTHH:mm" o "yyyy-MM-dd" o "", "autoCreate": true/false}; la fecha límite solo si el contenido la da. Una frase como "mañana trabajar en X" o "pon una alarma a las 10" debe aparecer aquí como tarea pendiente con su fecha u hora.
 - "events": acontecimientos programados como {"title", "start", "end", "all_day", "location", "autoCreate": true/false}; solo cuando el contenido dé la fecha.
-- "autoCreate": true solo cuando el texto o el audio pide explícitamente crear el recordatorio, la tarea o el evento ("recuérdame…", "crea un recordatorio…", "crea un evento…", "agenda…" o similar); false si es solo una mención implícita. Si autoCreate es true, escribe el título limpio sin la muletilla del comando ("recuérdame llamar a Ana" → "Llamar a Ana").
+- "autoCreate": true solo cuando el texto o el audio pide explícitamente crear el recordatorio, la tarea o el evento ("recuérdame…", "crea un recordatorio…", "crea un evento…", "agenda…", "guarda un evento…", "guardo un evento…", "anota un evento…", "guarda un recordatorio…", "pon un recordatorio…", "avísame…" o similar); false si es solo una mención implícita. Si autoCreate es true, escribe el título limpio sin la muletilla del comando ("recuérdame llamar a Ana" → "Llamar a Ana", "Guardo un evento de reunión mañana" → "Reunión"). NUNCA crees una tarea o un evento adicional con la frase introductoria del comando ni con fragmentos como "Guardo un evento de": una sola entrada con el contenido real.
 - "places": lugares nombrados en el contenido.
 - "language": el idioma del contenido.
 """.trim() + (if (includeNote && card.note.isNotBlank()) "\nLa persona añadió esta nota: \"${card.note.take(1500)}\"" else "") +

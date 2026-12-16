@@ -68,7 +68,7 @@ fun ModelsScreen(nav: Nav) {
                     Text("Descargar solo por Wi-Fi", color = t.text)
                     Text("Desactívalo para usar datos móviles.", color = t.text3, fontSize = 12.sp)
                 }
-                Switch(wifiOnly, { wifiOnly = it; s.modelsWifiOnly = it }, colors = SwitchDefaults.colors(checkedTrackColor = t.text, checkedThumbColor = t.bg))
+                SpaceSwitch(wifiOnly, { wifiOnly = it; s.modelsWifiOnly = it })
             }
             Spacer(Modifier.height(12.dp))
             Models.ALL.forEach { ModelRow(it); Spacer(Modifier.height(10.dp)) }

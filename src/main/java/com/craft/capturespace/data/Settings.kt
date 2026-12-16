@@ -95,6 +95,15 @@ class Settings(ctx: Context) {
         get() = prefs.getInt("lead", 10)
         set(v) = prefs.edit().putInt("lead", v).apply()
 
+    /** Insert app events directly into the phone's calendar and remove them when deleted here. */
+    var calendarSync: Boolean
+        get() = bool("calendar_sync", false)
+        set(v) = put("calendar_sync", v)
+    /** Local CalendarContract calendar id chosen in Settings, or -1 when none is chosen yet. */
+    var calendarId: Long
+        get() = prefs.getLong("calendar_id", -1L)
+        set(v) = prefs.edit().putLong("calendar_id", v).apply()
+
     /**
      * The app uses no AI key of any kind. Earlier versions stored a Gemini key here; this erases
      * it, its Android Keystore key and the old model settings from the phone.

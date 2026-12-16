@@ -76,13 +76,13 @@ data class Tones(
     val amber: Color,
 )
 
-/** High-contrast light theme: #F5F5F5 page, white cards and #E0E0E0 hairlines. */
+/** iOS grouped light theme: #F2F2F7 page, pure white cards and #D1D1D6 hairlines. */
 val LightTones = Tones(
     dark = false,
-    bg = Color(0xFFF5F5F5), card = Color(0xFFFFFFFF), card2 = Color(0xFFEFEFEF),
+    bg = Color(0xFFF2F2F7), card = Color(0xFFFFFFFF), card2 = Color(0xFFF2F2F7),
     text = Color(0xFF111111), text2 = Color(0xFF3D3D3D), text3 = Color(0xFF6B6B6B),
-    divider = Color(0xFFE0E0E0), chip = Color(0xFFEDEDED),
-    border = Color(0xFFE0E0E0), amber = Palette.AmberLight,
+    divider = Color(0xFFD1D1D6), chip = Color(0xFFE5E5EA),
+    border = Color(0xFFD1D1D6), amber = Palette.AmberLight,
 )
 
 /** OLED dark theme: true black page, #121212 cards and #262626 hairlines. */

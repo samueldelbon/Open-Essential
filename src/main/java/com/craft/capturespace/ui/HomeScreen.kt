@@ -353,37 +353,17 @@ private fun BentoHeader(onOpenDay: () -> Unit) {
             fontSize = 17.sp, letterSpacing = 3.sp, maxLines = 1
         )
         Spacer(Modifier.height(7.dp))
-        // "INICIO · " is static. "RESUMEN DEL DÍA" and the "MI DÍA" chip are separate click targets,
-        // each with its own clip and interaction source so their ripples never light up together.
-        val summaryInteraction = remember { MutableInteractionSource() }
+        // Clean section header; the "MI DÍA" chip is the single trigger for the daily summary.
         Row(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                Modifier.weight(1f, fill = false),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "INICIO · ",
-                    color = t.text3, fontFamily = FontFamily.Monospace,
-                    fontSize = 9.sp, letterSpacing = 1.1.sp, maxLines = 1,
-                    modifier = Modifier.padding(start = 4.dp, top = 5.dp, bottom = 5.dp)
-                )
-                Text(
-                    "RESUMEN DEL DÍA",
-                    color = t.text3, fontFamily = FontFamily.Monospace,
-                    fontSize = 9.sp, letterSpacing = 1.1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = summaryInteraction,
-                            indication = LocalIndication.current,
-                            onClickLabel = "Abrir el resumen del día",
-                        ) { Haptics.tap(ctx); onOpenDay() }
-                        .padding(horizontal = 4.dp, vertical = 5.dp)
-                )
-            }
+            Text(
+                "INICIO · RESUMEN DEL DÍA",
+                color = t.text3, fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp, letterSpacing = 1.1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 4.dp, top = 5.dp, bottom = 5.dp)
+            )
             Spacer(Modifier.width(6.dp))
             DayPill(onClick = { Haptics.tap(ctx); onOpenDay() })
         }
@@ -1506,15 +1486,7 @@ private fun ItemRow(item: PlanItem, onEdit: () -> Unit) {
 }
 
 fun addToCalendar(ctx: android.content.Context, item: PlanItem) {
-    val i = Intent(Intent.ACTION_INSERT).setData(android.provider.CalendarContract.Events.CONTENT_URI)
-        .putExtra(android.provider.CalendarContract.Events.TITLE, item.title)
-        .putExtra(android.provider.CalendarContract.Events.EVENT_LOCATION, item.location)
-        .putExtra(android.provider.CalendarContract.EXTRA_EVENT_ALL_DAY, item.allDay)
-    item.start?.let { i.putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, it) }
-    (item.end ?: item.start?.plus(3_600_000L))?.let { i.putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, it) }
-    try { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) {
-        Toast.makeText(ctx, "No se encontró ninguna aplicación de calendario", Toast.LENGTH_SHORT).show()
-    }
+    com.craft.capturespace.data.CalendarSync.addToCalendar(ctx, item)
 }
 
 /** Add or edit a task or an event: title, date and time, all day, location. */
@@ -1596,7 +1568,7 @@ private fun ItemEditorBody(item: PlanItem, onDone: () -> Unit) {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Todo el día", color = t.text, modifier = Modifier.weight(1f))
-                        Switch(allDay, { allDay = it })
+                        SpaceSwitch(allDay, { allDay = it })
                     }
                     OutlinedTextField(location, { location = it }, placeholder = { Text("Ubicación") }, singleLine = true)
                 }

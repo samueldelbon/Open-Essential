@@ -109,6 +109,8 @@ data class PlanItem(
     val sourceCaptureId: String? = null,
     /** Delete the source capture and its media file when this task is marked done. */
     val deleteSourceOnComplete: Boolean = false,
+    /** Event id in Android's CalendarContract.Events when the event is synced to the phone calendar. */
+    val calendarEventId: Long? = null,
 )
 
 object Json {
