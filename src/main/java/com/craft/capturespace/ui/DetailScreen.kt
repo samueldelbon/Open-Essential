@@ -183,8 +183,11 @@ fun DetailScreen(nav: Nav, id: Long) {
                                     }, filled = false)
                                     Spacer(Modifier.width(4.dp))
                                     IconButton(Ico.Close, { repo.deleteItem(it2.id) }, description = "Descartar sugerencia")
-                                } else if (it2.kind == "event") IconButton(Ico.Calendar, { addToCalendar(ctx, it2) }, description = "Añadir al calendario")
-                                else Checkbox(it2.done, { v ->
+                                } else if (it2.kind == "event") {
+                                    // Already added (auto-created or confirmed): show its status, never "Añadir".
+                                    if (it2.calendarEventId != null) Icon(Ico.Check, t.amber, 18.dp)
+                                    else IconButton(Ico.Calendar, { addToCalendar(ctx, it2) }, description = "Sincronizar con el calendario")
+                                } else Checkbox(it2.done, { v ->
                                     repo.setItemDone(it2.id, v)
                                     if (v) {
                                         com.craft.capturespace.data.Reminders.cancel(ctx, it2.id)

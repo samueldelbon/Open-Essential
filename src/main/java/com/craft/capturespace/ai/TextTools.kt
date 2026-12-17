@@ -107,6 +107,11 @@ object WhenFinder {
     private val weekday = Regex("""\b(?:(next|this|on|coming|próximo|proximo|este|el|la)\s+)?(?:(?:próximo|proximo)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday|lunes|martes|miércoles|miercoles|jueves|viernes|sábado|sabado|domingo|mon|tues?|wed|thurs?|fri|sat|sun|lun|mié|mie|jue|vie|sáb|sab|dom)\b""", RegexOption.IGNORE_CASE)
     private val time12 = Regex("""\b(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?\s?m\.?|p\.?\s?m\.?)(?![a-z])""", RegexOption.IGNORE_CASE)
     private val time24 = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
+    /** "10 de la noche" = 22:00, never 10:00. */
+    private val timeOfDay = Regex(
+        """\b(\d{1,2})(?::(\d{2}))?\s*(?:horas?|hrs?|h)?\s*(?:de\s+la\s+|de\s+)(mañana|manana|tarde|noche)\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val timeA = Regex("""\b(?:a\s+las?\s+)(\d{1,2})(?::(\d{2}))?\b""", RegexOption.IGNORE_CASE)
     private val timeH = Regex("""\b(\d{1,2})(?::(\d{2}))?\s*(?:h|hrs?|horas?)\b""", RegexOption.IGNORE_CASE)
     private val timeRange = Regex(
@@ -204,6 +209,16 @@ object WhenFinder {
         }
         time24.findAll(text).forEach { m ->
             addTime(m.range, LocalTime.of(m.groupValues[1].toInt(), m.groupValues[2].toInt()))
+        }
+        timeOfDay.findAll(text).forEach { m ->
+            var h = m.groupValues[1].toInt()
+            val min = m.groupValues[2].ifEmpty { "0" }.toInt()
+            if (h !in 1..12 || min > 59) return@forEach
+            when (m.groupValues[3].lowercase(Locale.ROOT)) {
+                "noche" -> h = if (h == 12) 0 else h + 12
+                "tarde" -> if (h in 1..11) h += 12
+            }
+            addTime(m.range, LocalTime.of(h, min))
         }
         timeA.findAll(text).forEach { m ->
             val h = m.groupValues[1].toInt(); val min = m.groupValues[2].ifEmpty { "0" }.toInt()

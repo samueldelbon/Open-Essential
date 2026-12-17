@@ -92,6 +92,31 @@ object CloudAi {
     fun summariseText(systemPrompt: String, userPrompt: String, json: Boolean = true): String? =
         request(systemPrompt, userPrompt, READ_TIMEOUT_MS, json = json)
 
+    /** True when the person explicitly asks to schedule/save/remember something. */
+    fun hasExplicitCreateIntent(text: String): Boolean = TaskFinder.hasExplicitCommand(text)
+
+    /**
+     * Reconciles the cloud reply with the person's own words. Models sometimes return
+     * "autoCreate": false even for an explicit command ("agéndalo", "guarda un evento",
+     * "pon un recordatorio", "avísame") and then Pipeline would keep the item only as a
+     * suggestion. When the source text explicitly commands the item, force autoCreate = true
+     * so Pipeline inserts the clean item (and, for an event/cita, syncs it as an event).
+     */
+    fun applyExplicitAutoCreate(o: JSONObject, sourceText: String) {
+        if (sourceText.isBlank() || !hasExplicitCreateIntent(sourceText)) return
+        for (key in listOf("tasks", "reminders", "events")) {
+            val array = o.optJSONArray(key) ?: continue
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val rawTitle = item.optString("title")
+                val title = TaskFinder.cleanCommandTitle(NotesCleaner.text(rawTitle)).ifBlank { rawTitle }
+                if (title.isNotBlank() && TaskFinder.isExplicitFor(sourceText, title)) {
+                    item.put("autoCreate", true)
+                }
+            }
+        }
+    }
+
     /**
      * Speech to text through Groq's Whisper endpoint. Returns null when there is no Groq key or
      * the request fails; the caller decides whether to use the local speech model as a fallback.

@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.util.Base64
 import com.craft.capturespace.App
+import com.craft.capturespace.data.CalendarSync
 import com.craft.capturespace.data.Card
 import com.craft.capturespace.data.Detail
 import com.craft.capturespace.data.Json
@@ -77,6 +78,8 @@ object Pipeline {
     private val again = mutableSetOf<Long>()
     /** Bumped on every request to analyse a card again; a result from an older request is not saved. */
     private val revision = java.util.concurrent.ConcurrentHashMap<Long, Int>()
+    /** True when the notes saved for the current analysis came from CloudAi (not a local rule/model). */
+    private val cloudReplyUsed = ThreadLocal<Boolean>()
 
     fun enqueue(ctx: Context, id: Long) {
         AnalysisRetry.cancel(ctx.applicationContext, id)
@@ -247,6 +250,7 @@ object Pipeline {
                     }
                 }
             }
+            cloudReplyUsed.set(false)
             // Ask for the notes; if the reply isn't valid, ask once more, then keep it as plain text.
             var raw = ask("")
             var o = parseNotes(raw)
@@ -274,6 +278,7 @@ object Pipeline {
             fail("Analysis failed (${e.javaClass.simpleName}${e.message?.takeIf { it.isNotBlank() }?.let { ": " + it.take(120) } ?: ""}).", false, retryable)
         } finally {
             dog.cancel(); current = 0L
+            cloudReplyUsed.remove()
             synchronized(stopped) { stopped.remove(id) }
         }
     }
@@ -328,10 +333,13 @@ object Pipeline {
             "En una foto de un horario, un turno o un calendario, incluye cada turno, cita o clase como un evento con su fecha: " +
             "por ejemplo, \"el domingo 10 a 18\" → start con la fecha ISO del próximo domingo a las 10:00 y end ese mismo día a las 18:00.\n" +
             "- \"autoCreate\": solo true cuando el texto o audio pide explícitamente crear el recordatorio, la tarea o el evento " +
-            "(\"recuérdame…\", \"crea un recordatorio…\", \"crea un evento…\", \"agenda…\", \"guarda un evento…\", \"guardo un evento…\", " +
+            "(\"recuérdame…\", \"crea un recordatorio…\", \"crea un evento…\", \"agenda…\", \"agéndalo…\", \"guarda un evento…\", \"guardo un evento…\", " +
             "\"anota un evento…\", \"guarda un recordatorio…\", \"pon un recordatorio…\", \"avísame…\" o similar); false si es una mención implícita. " +
             "Cuando autoCreate sea true, escribe \"title\" limpio, sin la muletilla del comando (\"recuérdame llamar a Ana\" → \"Llamar a Ana\", " +
-            "\"Guardo un evento de reunión mañana\" → \"Reunión\"). NUNCA crees una tarea o un evento adicional con la frase introductoria del comando " +
+            "\"Guardo un evento de reunión mañana\" → \"Reunión\", \"Tengo un turno con el dentista, agéndalo\" → \"Turno con el dentista\"). " +
+            "Si es una cita, turno, reunión o evento con fecha u hora y autoCreate es true, ponlo en \"events\" (no en \"tasks\"). " +
+            "Las horas de la noche/tarde son 24 h: \"10 de la noche\" → \"22:00\". " +
+            "NUNCA crees una tarea o un evento adicional con la frase introductoria del comando " +
             "ni con fragmentos como \"Guardo un evento de\": crea una sola entrada con el contenido real.\n" +
             "No inventes tareas, recordatorios ni fechas que el contenido no diga: si no hay ninguno, deja las listas vacías."
 
@@ -349,7 +357,10 @@ object Pipeline {
     ): String {
         if (CloudAi.configured) {
             val cloud = CloudAi.summariseText(if (json) cloudSystemPrompt() else systemPrompt(), prompt, json)
-            if (!cloud.isNullOrBlank()) return cloud.trim()
+            if (!cloud.isNullOrBlank()) {
+                if (json) cloudReplyUsed.set(true)
+                return cloud.trim()
+            }
         }
         try {
             return LocalAi.summariseText(ctx, systemPrompt(), prompt, maxTokens, sampling, grammar)
@@ -380,7 +391,10 @@ object Pipeline {
                 w,
                 h,
             )
-            if (!cloud.isNullOrBlank()) return cloud.trim()
+            if (!cloud.isNullOrBlank()) {
+                cloudReplyUsed.set(true)
+                return cloud.trim()
+            }
         }
         try {
             return LocalAi.analyseImage(ctx, systemPrompt(), prompt, rgb, w, h, NotesGrammar.MAX_TOKENS, grammar = grammar)
@@ -710,12 +724,19 @@ object Pipeline {
         val deleteSourcePref = settings.autoDeleteCaptureOnComplete
         val sourceText = listOf(card.note, transcript, card.transcript)
             .filter { it.isNotBlank() }.distinct().joinToString("\n")
+        val fromCloud = cloudReplyUsed.get() == true
+        if (sourceText.isNotBlank()) CloudAi.applyExplicitAutoCreate(o, sourceText)
         var createdReminder = false
         var createdEvent = false
         val shouldAutoCreate = { modelFlag: Boolean, title: String ->
-            autoCreateEnabled && if (sourceText.isNotBlank()) {
-                TaskFinder.isExplicitFor(sourceText, title)
-            } else modelFlag
+            if (!autoCreateEnabled) false
+            else if (sourceText.isBlank()) modelFlag
+            else {
+                // Trust the model flag only when the person's own words carry an explicit command,
+                // and also catch commands the cloud model missed ("agéndalo", "guardo un evento").
+                TaskFinder.isExplicitFor(sourceText, title) ||
+                    (modelFlag && TaskFinder.hasExplicitCommand(sourceText))
+            }
         }
         val addPlanItem = { kind: String, title: String, start: Long?, end: Long?, allDay: Boolean, location: String, auto: Boolean ->
             val id = repo.addItem(
@@ -725,17 +746,26 @@ object Pipeline {
                 deleteSourceOnComplete = auto && kind == "task" && deleteSourcePref,
             )
             if (auto) {
+                val added = repo.item(id)
+                if (kind == "event") {
+                    createdEvent = true
+                    // Auto-created events go straight to the phone calendar when sync is enabled,
+                    // and the resulting CalendarContract id is stored on the item.
+                    if (added != null && added.calendarEventId == null && CalendarSync.shouldSync(ctx)) {
+                        CalendarSync.insertEvent(ctx, added)?.let { eventId -> repo.setCalendarEventId(id, eventId) }
+                    }
+                } else createdReminder = true
                 repo.item(id)?.let { Reminders.schedule(ctx, it) }
-                if (kind == "event") createdEvent = true else createdReminder = true
             }
         }
-        // A task found by code is stored exactly like the model's own: once, as a suggestion or,
-        // when explicitly commanded, as a real creator task.
+        // A task/event found by code is stored exactly like the model's own: once, as a suggestion
+        // or, when explicitly commanded, as a real item (EVENT for appointments/reminders).
         val addFound = { found: List<TaskFinder.Pending> ->
             found.forEach { t ->
-                if (!NotesCleaner.isFiller(t.title) && seen.add("task:" + t.title.lowercase(Locale.ROOT))) {
+                val key = t.kind + ":" + t.title.lowercase(Locale.ROOT)
+                if (!NotesCleaner.isFiller(t.title) && seen.add(key)) {
                     val due = parseWhen(t.due, zone)
-                    addPlanItem("task", t.title, due?.first, null, due?.second ?: false, "", autoCreateEnabled && t.autoCreate)
+                    addPlanItem(t.kind, t.title, due?.first, null, due?.second ?: false, "", autoCreateEnabled && t.autoCreate)
                 }
             }
         }
@@ -747,7 +777,9 @@ object Pipeline {
                     !seen.add("task:" + title.lowercase(Locale.ROOT))) return@forEach
                 val due = check.task(t.optString("due").ifBlank { t.optString("start") })
                 val auto = shouldAutoCreate(t.optBoolean("autoCreate", false), title)
-                addPlanItem("task", title, due?.first, null, due?.second ?: false, "", auto)
+                // A cita/turno/reunión with a time is an EVENT even if the model listed it in tasks.
+                val kind = if (due != null && TaskFinder.isEventLike(title)) "event" else "task"
+                addPlanItem(kind, title, due?.first, null, due?.second ?: false, "", auto)
             }
         }
         o.optJSONArray("events").objects().forEach { e ->
@@ -762,8 +794,9 @@ object Pipeline {
         }
         // A voice note often says the task out loud ("mañana trabajar en X", "pon una alarma a
         // las 10"). A small or cut-off model reply can miss it, so the transcript is also read by
-        // code and any explicit request becomes the same kind of pending suggestion.
-        if (card.type == TYPE_VOICE) {
+        // code and any explicit request becomes the same kind of pending suggestion. When CloudAi
+        // returned the notes, its clean result wins and the raw phrase is not inserted again.
+        if (card.type == TYPE_VOICE && !fromCloud) {
             val text = listOf(card.note, transcript, card.transcript)
                 .filter { it.isNotBlank() }.distinct().joinToString("\n")
             addFound(TaskFinder.find(text, whenMade))
@@ -771,8 +804,8 @@ object Pipeline {
         // A timetable or shift-roster picture ("el domingo 10 a 18") can come back from the picture
         // model with the shift only in its notes. The summary and key points it wrote are read by
         // code too; the titles the model already listed are kept once, without a duplicate.
-        if (card.type == TYPE_IMAGE) {
-            val modelTitles = listOfNotNull(o.optJSONArray("tasks"), o.optJSONArray("reminders"))
+        if (card.type == TYPE_IMAGE && !fromCloud) {
+            val modelTitles = listOfNotNull(o.optJSONArray("tasks"), o.optJSONArray("reminders"), o.optJSONArray("events"))
                 .flatMap { it.objects() }
                 .map { NotesCleaner.text(it.optString("title")) }
             addFound(
@@ -993,7 +1026,7 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
 - "action_items": solo cosas que el propio contenido pida hacer a alguien (una fecha límite, un recordatorio, una petición, una reserva). Si no pide nada, [].
 - "tasks": las mismas acciones como {"title": ..., "due": "yyyy-MM-ddTHH:mm" o "yyyy-MM-dd" o "", "autoCreate": true/false}; la fecha límite solo si el contenido la da. Una frase como "mañana trabajar en X" o "pon una alarma a las 10" debe aparecer aquí como tarea pendiente con su fecha u hora.
 - "events": acontecimientos programados como {"title", "start", "end", "all_day", "location", "autoCreate": true/false}; solo cuando el contenido dé la fecha.
-- "autoCreate": true solo cuando el texto o el audio pide explícitamente crear el recordatorio, la tarea o el evento ("recuérdame…", "crea un recordatorio…", "crea un evento…", "agenda…", "guarda un evento…", "guardo un evento…", "anota un evento…", "guarda un recordatorio…", "pon un recordatorio…", "avísame…" o similar); false si es solo una mención implícita. Si autoCreate es true, escribe el título limpio sin la muletilla del comando ("recuérdame llamar a Ana" → "Llamar a Ana", "Guardo un evento de reunión mañana" → "Reunión"). NUNCA crees una tarea o un evento adicional con la frase introductoria del comando ni con fragmentos como "Guardo un evento de": una sola entrada con el contenido real.
+- "autoCreate": true solo cuando el texto o el audio pide explícitamente crear el recordatorio, la tarea o el evento ("recuérdame…", "crea un recordatorio…", "crea un evento…", "agenda…", "agéndalo…", "guarda un evento…", "guardo un evento…", "anota un evento…", "guarda un recordatorio…", "pon un recordatorio…", "avísame…" o similar); false si es solo una mención implícita. Si autoCreate es true, escribe el título limpio sin la muletilla del comando ("recuérdame llamar a Ana" → "Llamar a Ana", "Guardo un evento de reunión mañana" → "Reunión", "Tengo un turno con el dentista, agéndalo" → "Turno con el dentista"). Si es una cita, turno, reunión o evento con fecha u hora y autoCreate es true, ponlo en "events" (no en "tasks"); las horas de noche/tarde son 24 h ("10 de la noche" → "22:00"). NUNCA crees una tarea o un evento adicional con la frase introductoria del comando ni con fragmentos como "Guardo un evento de": una sola entrada con el contenido real.
 - "places": lugares nombrados en el contenido.
 - "language": el idioma del contenido.
 """.trim() + (if (includeNote && card.note.isNotBlank()) "\nLa persona añadió esta nota: \"${card.note.take(1500)}\"" else "") +

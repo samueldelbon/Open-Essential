@@ -22,7 +22,13 @@ object TaskFinder {
      * [autoCreate] is true only when the text explicitly asks for the reminder/task/event
      * ("recuérdame…", "crea un recordatorio…", "agenda…"); an implicit mention is false.
      */
-    data class Pending(val title: String, val due: String, val autoCreate: Boolean = false)
+    data class Pending(
+        val title: String,
+        val due: String,
+        val autoCreate: Boolean = false,
+        /** "event" when the item is an appointment/reminder with an explicit command, else "task". */
+        val kind: String = "task",
+    )
 
     private val sentences = Regex("""(?<=[.!?;])\s+|\n+""")
     private val future = Regex(
@@ -42,12 +48,26 @@ object TaskFinder {
     private val rememberAsk = Regex("""(?i)\b(recuérdame|recuerdame|recordatorio|avísame|avisame)\b""")
     /** Explicit command to create something, not just a mention of a date or a plan. */
     private val explicitCommand = Regex(
-        """(?i)(?:\b(?:recuérdame|recuerdame|recordarme|que\s+me\s+recuerdes|avísame|avisame|agéndame|agendame|agendar)\b|""" +
+        """(?i)(?:\b(?:recuérdame|recuerdame|recordarme|que\s+me\s+recuerdes|avísame|avisame|agéndame|agendame|agéndalo|agendalo|""" +
+            """agéndala|agendala|agéndalos|agendalos|agéndalas|agendalas|""" +
+            """guárdalo|guardalo|guárdala|guardala|anótalo|anotalo|anótala|anotala|apúntalo|apuntalo|apúntala|apuntala|""" +
+            """recuérdalo|recordalo|recuérdala|recordala|agendar)\b|""" +
             """(?:^|[.!?;]\s*|\b(?:por\s+favor|oye|vale)\s+)agenda\b|""" +
             """\b(?:crea|crear|créame|creame|añade|anade|añádeme|anádeme|agrega|agrégame|agregame|pon|ponme|programa|programame|""" +
             """guarda|guardo|guardar|guárdame|guardame|anota|anoto|anotar|anótame|anotame|apunta|apunto|apuntar|apúntame|apuntame)\b""" +
             """(?:\s+\S+){0,3}?\s+(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma|aviso)\b)"""
     )
+    /** A command that points back to something already said ("tengo un turno…, agéndalo"). */
+    private val anaphoricCommand = Regex(
+        """(?i)\b(?:agéndalo|agendalo|agéndala|agendala|agéndalos|agendalos|agéndalas|agendalas|""" +
+            """guárdalo|guardalo|guárdala|guardala|anótalo|anotalo|anótala|anotala|apúntalo|apuntalo|apúntala|apuntala|""" +
+            """recuérdalo|recordalo|recuérdala|recordala)\b"""
+    )
+    private val eventNoun = Regex(
+        """(?i)\b(turno|turnos|cita|citas|reunión|reunion|reuniones|evento|eventos|clase|clases|guardia|entrenamiento|""" +
+            """partido|examen|compromiso|reserva|entrevista|recordatorio|alarma|aviso)\b"""
+    )
+    private val notifyAsk = Regex("""(?i)\b(avísame|avisame)\b""")
     private val commandTitle = Regex(
         """(?i)^(?:crea(?:me)?|crear|añade(?:me)?|anade(?:me)?|añadir|agrega(?:me)?|agregar|pon(?:me)?|poner|programa(?:me)?|""" +
             """guarda(?:me)?|guardo|guardar|guárdame|guardame|anota(?:me)?|anoto|anotar|anótame|anotame|apunta(?:me)?|apunto|apuntar|apúntame|apuntame|""" +
@@ -68,6 +88,10 @@ object TaskFinder {
     private val alarmNoun = Regex("""(?i)\b(alarma|recordatorio)\b""")
     private val timeA = Regex("""(?i)\b(?:a\s+las?\s+)(\d{1,2})(?::(\d{2}))?\b""")
     private val timeH = Regex("""(?i)\b(\d{1,2})(?::(\d{2}))?\s*(?:h|hrs?|horas?)\b""")
+    /** "10 de la noche" = 22:00, "10 de la tarde" = 22:00, "10 de la mañana" = 10:00. */
+    private val timeOfDay = Regex(
+        """(?i)\b(\d{1,2})(?::(\d{2}))?\s*(?:horas?|hrs?|h)?\s*(?:de\s+la\s+|de\s+)(mañana|manana|tarde|noche)\b"""
+    )
     private val timePm = Regex("""(?i)\b(\d{1,2})(?::(\d{2}))?\s*(a\.?\s?m\.?|p\.?\s?m\.?)\b""")
     private val clock = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
     /** "10 a 18", "de 10 a 18", "desde las 10 hasta las 18": the start time is the task's due. */
@@ -79,9 +103,14 @@ object TaskFinder {
     fun find(text: String, now: LocalDateTime): List<Pending> {
         val out = LinkedHashMap<String, Pending>()
         val parts = text.split(sentences).map { it.trim().trim('-', '*', '"', '“', '”', ' ') }
+        // "Tengo un turno… . Agéndalo": a standalone anaphoric command applies to the item before it.
+        val anaphoraAt = parts.indexOfFirst { p ->
+            anaphoricCommand.containsMatchIn(p) && p.replace(anaphoricCommand, "").trim { it in " .,;:!?-" }.isEmpty()
+        }
         for ((index, sentence) in parts.withIndex()) {
             if (sentence.length < 4) continue
-            val explicit = explicitCommand.containsMatchIn(sentence)
+            val explicit = explicitCommand.containsMatchIn(sentence) ||
+                (anaphoraAt > index && future.find(sentence) != null)
             val date = future.find(sentence)
             val asked = (alarmNoun.containsMatchIn(sentence) &&
                 (asks.containsMatchIn(sentence) || timeIn(sentence) != null)) ||
@@ -107,7 +136,11 @@ object TaskFinder {
                 else -> continue
             }
             if (pending.title.isNotBlank() && !isCommandIntro(pending.title)) {
-                out.putIfAbsent(TextSearch.normalise(pending.title), pending)
+                val kind = if (pending.autoCreate && pending.due.isNotBlank() &&
+                    (eventNoun.containsMatchIn(sentence) || anaphoricCommand.containsMatchIn(sentence) ||
+                        notifyAsk.containsMatchIn(sentence))
+                ) "event" else "task"
+                out.putIfAbsent(TextSearch.normalise(pending.title), pending.copy(kind = kind))
             }
         }
         return out.values.toList()
@@ -115,6 +148,9 @@ object TaskFinder {
 
     /** True for a leftover command wrapper such as "Guardo un evento de" with no real content. */
     fun isCommandIntro(text: String): Boolean = commandIntro.matches(text.trim())
+
+    /** True when the title names an appointment, event or reminder. */
+    fun isEventLike(text: String): Boolean = eventNoun.containsMatchIn(text)
 
     /**
      * A picture's notes often put the date in one line ("Turno del domingo") and the hours in the
@@ -138,14 +174,13 @@ object TaskFinder {
      */
     fun isExplicitFor(text: String, title: String): Boolean {
         if (!hasExplicitCommand(text)) return false
-        val words = TextSearch.normalise(title).split(Regex("[^a-z0-9áéíóúüñ]+"))
-            .filter { it.length > 2 }
+        val words = TextSearch.normalise(title).split(' ').filter { it.length > 2 }
         if (words.isEmpty()) return true
-        return text.split(sentences).any { s ->
-            explicitCommand.containsMatchIn(s) && words.any { w ->
-                Regex("""(?:^|\W)${Regex.escape(w)}(?:$|\W)""").containsMatchIn(TextSearch.normalise(s))
-            }
-        }
+        val sourceWords = TextSearch.normalise(text).split(' ')
+        if (words.any { w -> sourceWords.any { s -> s == w || TextSearch.stem(s) == TextSearch.stem(w) } }) return true
+        // "Tengo un turno con el dentista. Agéndalo.": the command may be in another sentence and
+        // the clean title can paraphrase the content, but the text still names the event.
+        return text.split(sentences).any { anaphoricCommand.containsMatchIn(it) } && eventNoun.containsMatchIn(text)
     }
 
     /** Removes the command phrase from a model title ("Recuérdame llamar a Ana" -> "Llamar a Ana"). */
@@ -164,21 +199,38 @@ object TaskFinder {
         t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|que\s+me\s+recuerdes|recordarme|avísame|avisame)\s+(?:que\s+)?(?:me\s+)?(?:de|para)\s+"""), "")
         t = t.replace(Regex("""(?i)^(recuérdame|recuerdame|que\s+me\s+recuerdes|recordarme|avísame|avisame)\s+(?:que\s+)?"""), "")
         t = t.replace(commandTitle, "")
-        t = t.replace(Regex("""(?i)^(agenda|agéndame|agendame)\s+(?:que\s+|de\s+|para\s+)?(?:me\s+)?(?=(?:un|una|el|la|mi)\s+(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma)\b)"""), "")
-        t = t.replace(Regex("""(?i)^(agenda|agéndame|agendame)\s+"""), "")
-        t = t.replace(Regex("""(?i)^(?:a\s+las?\s+\d{1,2}(?::\d{2})?|a\s+la\s+una)\s*"""), "")
+        t = t.replace(Regex("""(?i)^(agenda|agéndame|agendame|agéndalo|agendalo|agéndala|agendala)\s+(?:que\s+|de\s+|para\s+)?(?:me\s+)?(?=(?:un|una|el|la|mi)\s+(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma)\b)"""), "")
+        t = t.replace(Regex("""(?i)^(agenda|agéndame|agendame|agéndalo|agendalo|agéndala|agendala)\s+"""), "")
+        // "a las 17:00 horas tengo un turno…": drop the time wrapper including the trailing "horas".
+        t = t.replace(
+            Regex("""(?i)^(?:a\s+las?\s+|a\s+la\s+)(?:\d{1,2}(?::\d{2})?|una)\s*(?:horas?|hrs?|h)?\s*(?:de\s+la\s+(?:mañana|manana|tarde|noche))?\s*"""),
+            "",
+        )
+        // Transcribed lead-in residue ("Horas tengo un turno…").
+        t = t.replace(Regex("""(?i)^(?:horas?|hrs?)[, ]+"""), "")
+        t = t.replace(Regex("""(?i)^(?:tengo|tienes)\s+(?:(?:un|una)\s+)?(?=(?:turno|turnos|cita|citas|reunión|reunion|evento|eventos|clase|clases|guardia|entrenamiento|partido|examen|compromiso|reserva|entrevista)\b)"""), "")
         if (stripLead) {
             t = t.replace(
                 Regex("""(?i)^(tengo\s+que|tienes\s+que|hay\s+que|debo|debería|deberia|voy\s+a|vamos\s+a|quiero|necesito)\s+"""),
                 "",
             )
         }
+        // Trailing commands ("… agéndalo", "… guárdalo, por favor") are wrappers, not content.
+        t = t.replace(
+            Regex("""(?i)(?:[\s,.;:\-]+\b(?:agéndalo|agendalo|agéndala|agendala|agéndalos|agendalos|guárdalo|guardalo|guárdala|guardala|anótalo|anotalo|anótala|anotala|apúntalo|apuntalo|apúntala|apuntala|recuérdalo|recordalo|avísame|avisame|por\s+favor)\b)+[\s,.;:\-]*$"""),
+            "",
+        )
+        // A time-of-day phrase left alone after removing the command ("de la noche") is residue.
+        t = t.replace(Regex("""(?i)^(?:de\s+la\s+)?(?:mañana|manana|tarde|noche)[\s,.;:\-]*$"""), "")
         t = t.replace(Regex("""\s+"""), " ").trim()
         // Any connector left alone after the command ("Guardo un evento de") is residue, not a title.
         if (t.matches(Regex("""(?i)^(de|del|para|que|a)(?:\s+[:\-])?[\s:,-]*$"""))) t = ""
-        // "Pon una alarma a las 10": removing the command and time leaves nothing useful, so keep
-        // the original sentence as the task title instead of losing the reminder.
-        if (t.isBlank() && fallbackOriginal) t = original
+        // "Pon una alarma a las 10": removing the command and time leaves nothing useful; keep the
+        // noun ("Alarma") rather than the whole command phrase.
+        if (t.isBlank() && fallbackOriginal) {
+            t = Regex("""(?i)\b(recordatorio|alarma|evento|cita|reunión|reunion|tarea|aviso)\b""")
+                .find(original)?.value ?: original
+        }
         if (t.length > 140) t = t.take(140).substringBeforeLast(' ').trimEnd() + "…"
         return if (t.isBlank()) "" else t.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
     }
@@ -186,7 +238,8 @@ object TaskFinder {
     private fun due(sentence: String, now: LocalDateTime, nearbyTime: LocalTime? = null): String {
         val found = WhenFinder.find(sentence, now).firstOrNull()
         val date = found?.date
-        val time = found?.time ?: nearbyTime ?: timeIn(sentence)
+        // timeIn reads PM phrases ("10 de la noche" = 22:00) before any plain hour fallback.
+        val time = timeIn(sentence) ?: found?.time ?: nearbyTime
         return when {
             date != null && time != null -> LocalDateTime.of(date, time).toString().take(16)
             date != null -> date.toString()
@@ -201,6 +254,17 @@ object TaskFinder {
     private fun timeIn(text: String): LocalTime? {
         clock.find(text)?.let { m ->
             return time(m.groupValues[1].toInt(), m.groupValues[2].toInt())
+        }
+        timeOfDay.find(text)?.let { m ->
+            var h = m.groupValues[1].toInt()
+            val min = m.groupValues[2].ifEmpty { "0" }.toInt()
+            if (h !in 1..12 || min > 59) return null
+            when (m.groupValues[3].lowercase(Locale.ROOT)) {
+                "noche" -> h = if (h == 12) 0 else h + 12
+                "tarde" -> if (h in 1..11) h += 12
+                "mañana", "manana" -> h = if (h == 12) 12 else h
+            }
+            return time(h, min)
         }
         timeRange.find(text)?.let { m ->
             return time(m.groupValues[1].toInt(), m.groupValues[2].ifEmpty { "0" }.toInt())
