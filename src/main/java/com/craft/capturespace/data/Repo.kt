@@ -5,15 +5,17 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.craft.capturespace.messages.data.MessageDao
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.locks.ReentrantReadWriteLock
 
 /** Days a deleted capture stays in Trash (the original shows the same 30-day rule). */
 const val TRASH_DAYS = 30
 
-private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 6) {
+private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE cards(
@@ -60,6 +62,7 @@ private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 6) {
                 delete_source_on_complete INTEGER NOT NULL DEFAULT 0,
                 calendar_event_id INTEGER)"""
         )
+        db.execSQL(MessageDao.CREATE_TABLE)
     }
 
     // Version 2: tasks and events the AI finds are stored as suggestions (suggested = 1) and only
@@ -87,11 +90,28 @@ private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 6) {
         if (oldVersion < 6) {
             runCatching { db.execSQL("ALTER TABLE items ADD COLUMN calendar_event_id INTEGER") }
         }
+        // Version 7: integrated Messages module (captured message notifications and their state).
+        if (oldVersion < 7) {
+            db.execSQL(MessageDao.CREATE_TABLE)
+        }
     }
 }
 
 class Repo(private val ctx: Context) {
-    private var db: SQLiteDatabase = Db(ctx).writableDatabase
+    @Volatile private var db: SQLiteDatabase = Db(ctx).writableDatabase
+    private val dbLock = ReentrantReadWriteLock()
+
+    private inline fun <T> readDb(block: () -> T): T {
+        val l = dbLock.readLock()
+        l.lock()
+        try { return block() } finally { l.unlock() }
+    }
+
+    private inline fun <T> writeDb(block: () -> T): T {
+        val l = dbLock.writeLock()
+        l.lock()
+        try { return block() } finally { l.unlock() }
+    }
 
     /** Bumped on every change so screens reload. */
     val changes = MutableStateFlow(0)
@@ -132,44 +152,53 @@ class Repo(private val ctx: Context) {
             put("audio", audio)
             put("audio_ms", audioMs)
         }
-        val id = db.insert("cards", null, v)
+        val id = writeDb { db.insert("cards", null, v) }
         bump()
         return id
     }
 
     fun card(id: Long): Card? =
-        db.rawQuery("SELECT * FROM cards WHERE id=?", arrayOf(id.toString())).use { c ->
-            if (c.moveToFirst()) c.toCard() else null
+        readDb {
+            db.rawQuery("SELECT * FROM cards WHERE id=?", arrayOf(id.toString())).use { c ->
+                if (c.moveToFirst()) c.toCard() else null
+            }
         }
 
     fun cards(type: String? = null): List<Card> {
         val sql = if (type == null) "SELECT * FROM cards WHERE deleted_at IS NULL ORDER BY created DESC"
         else "SELECT * FROM cards WHERE deleted_at IS NULL AND type=? ORDER BY created DESC"
         val args = if (type == null) null else arrayOf(type)
-        return db.rawQuery(sql, args).use { c -> buildList { while (c.moveToNext()) add(c.toCard()) } }
+        return readDb {
+            db.rawQuery(sql, args).use { c -> buildList { while (c.moveToNext()) add(c.toCard()) } }
+        }
     }
 
     fun cardsWithStatus(vararg statuses: String): List<Card> {
         val marks = statuses.joinToString(",") { "?" }
-        return db.rawQuery(
-            "SELECT * FROM cards WHERE deleted_at IS NULL AND status IN ($marks) ORDER BY created",
-            arrayOf(*statuses)
-        ).use { c -> buildList { while (c.moveToNext()) add(c.toCard()) } }
+        return readDb {
+            db.rawQuery(
+                "SELECT * FROM cards WHERE deleted_at IS NULL AND status IN ($marks) ORDER BY created",
+                arrayOf(*statuses)
+            ).use { c -> buildList { while (c.moveToNext()) add(c.toCard()) } }
+        }
     }
 
     fun trash(): List<Card> =
-        db.rawQuery("SELECT * FROM cards WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC", null)
-            .use { c -> buildList { while (c.moveToNext()) add(c.toCard()) } }
+        readDb {
+            db.rawQuery("SELECT * FROM cards WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC", null)
+                .use { c -> buildList { while (c.moveToNext()) add(c.toCard()) } }
+        }
 
     fun update(id: Long, v: ContentValues) {
-        db.update("cards", v, "id=?", arrayOf(id.toString()))
+        writeDb { db.update("cards", v, "id=?", arrayOf(id.toString())) }
         bump()
     }
 
     fun setStatus(id: Long, status: String, error: String? = null) =
         update(id, ContentValues().apply { put("status", status); put("error", error) })
 
-    fun setNote(id: Long, note: String) = update(id, ContentValues().apply { put("note", note) })
+    fun setNote(id: Long, note: String) = update(id, ContentValues().apply { put("note", Meta.fixDomainSpaces(note)) })
+    fun setTags(id: Long, tags: List<String>) = update(id, ContentValues().apply { put("tags", Json.strings(tags)) })
     /** A title typed by the person: kept across analyses (an empty one hands the title back to the analysis). */
     fun setTitle(id: Long, title: String) = update(id, ContentValues().apply {
         put("title", title.trim()); put("user_title", if (title.isBlank()) 0 else 1)
@@ -185,14 +214,14 @@ class Repo(private val ctx: Context) {
 
     /** Drops every search index (after the search model changes) so they are rebuilt. */
     fun clearEmbeddings() {
-        db.execSQL("UPDATE cards SET embedding = NULL")
+        writeDb { db.execSQL("UPDATE cards SET embedding = NULL") }
         bump()
     }
 
     fun moveToTrash(id: Long) {
         deleteCalendarEventsForCard(id)
         update(id, ContentValues().apply { put("deleted_at", System.currentTimeMillis()) })
-        db.delete("items", "card_id=?", arrayOf(id.toString()))
+        writeDb { db.delete("items", "card_id=?", arrayOf(id.toString())) }
         bump()
     }
 
@@ -205,9 +234,11 @@ class Repo(private val ctx: Context) {
             listOfNotNull(Meta.doc(c.meta)?.cover, Meta.link(c.meta)?.image).forEach { File(it).delete() }
         }
         deleteCalendarEventsForCard(id)
-        db.delete("cards", "id=?", arrayOf(id.toString()))
-        db.delete("card_collections", "card_id=?", arrayOf(id.toString()))
-        db.delete("items", "card_id=?", arrayOf(id.toString()))
+        writeDb {
+            db.delete("cards", "id=?", arrayOf(id.toString()))
+            db.delete("card_collections", "card_id=?", arrayOf(id.toString()))
+            db.delete("items", "card_id=?", arrayOf(id.toString()))
+        }
         bump()
     }
 
@@ -217,28 +248,32 @@ class Repo(private val ctx: Context) {
     }
 
     fun embeddings(): List<Pair<Long, FloatArray>> =
-        db.rawQuery("SELECT id, embedding FROM cards WHERE deleted_at IS NULL AND embedding IS NOT NULL", null)
-            .use { c ->
-                buildList {
-                    while (c.moveToNext()) add(c.getLong(0) to bytesToFloats(c.getBlob(1)))
+        readDb {
+            db.rawQuery("SELECT id, embedding FROM cards WHERE deleted_at IS NULL AND embedding IS NOT NULL", null)
+                .use { c ->
+                    buildList {
+                        while (c.moveToNext()) add(c.getLong(0) to bytesToFloats(c.getBlob(1)))
+                    }
                 }
-            }
+        }
 
     // ---------- collections ----------
 
-    fun collections(): List<CollectionInfo> = db.rawQuery(
-        """SELECT co.id, co.name, co.created,
-               (SELECT COUNT(*) FROM card_collections cc JOIN cards ca ON ca.id=cc.card_id
-                 WHERE cc.collection_id=co.id AND ca.deleted_at IS NULL),
-               (SELECT ca.file FROM card_collections cc JOIN cards ca ON ca.id=cc.card_id
-                 WHERE cc.collection_id=co.id AND ca.deleted_at IS NULL AND ca.type='image'
-                 ORDER BY ca.created DESC LIMIT 1)
-           FROM collections co ORDER BY co.created DESC""", null
-    ).use { c ->
-        buildList {
-            while (c.moveToNext()) add(
-                CollectionInfo(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3), c.getStringOrNull(4))
-            )
+    fun collections(): List<CollectionInfo> = readDb {
+        db.rawQuery(
+            """SELECT co.id, co.name, co.created,
+                   (SELECT COUNT(*) FROM card_collections cc JOIN cards ca ON ca.id=cc.card_id
+                     WHERE cc.collection_id=co.id AND ca.deleted_at IS NULL),
+                   (SELECT ca.file FROM card_collections cc JOIN cards ca ON ca.id=cc.card_id
+                     WHERE cc.collection_id=co.id AND ca.deleted_at IS NULL AND ca.type='image'
+                     ORDER BY ca.created DESC LIMIT 1)
+               FROM collections co ORDER BY co.created DESC""", null
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) add(
+                    CollectionInfo(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3), c.getStringOrNull(4))
+                )
+            }
         }
     }
 
@@ -248,55 +283,70 @@ class Repo(private val ctx: Context) {
     fun createCollection(name: String): Long {
         val clean = name.trim()
         if (clean.isEmpty()) return -1
-        val exists = db.rawQuery("SELECT id FROM collections WHERE name=? COLLATE NOCASE", arrayOf(clean))
-            .use { it.moveToFirst() }
-        if (exists) return -1
-        val id = db.insert("collections", null, ContentValues().apply {
-            put("name", clean); put("created", System.currentTimeMillis())
-        })
-        bump()
+        val id = writeDb {
+            val exists = db.rawQuery("SELECT id FROM collections WHERE name=? COLLATE NOCASE", arrayOf(clean))
+                .use { it.moveToFirst() }
+            if (exists) -1L else db.insert("collections", null, ContentValues().apply {
+                put("name", clean); put("created", System.currentTimeMillis())
+            })
+        }
+        if (id >= 0) bump()
         return id
     }
 
     fun renameCollection(id: Long, name: String): Boolean {
         val clean = name.trim()
         if (clean.isEmpty()) return false
-        val clash = db.rawQuery(
-            "SELECT id FROM collections WHERE name=? COLLATE NOCASE AND id<>?", arrayOf(clean, id.toString())
-        ).use { it.moveToFirst() }
-        if (clash) return false
-        db.update("collections", ContentValues().apply { put("name", clean) }, "id=?", arrayOf(id.toString()))
-        bump()
-        return true
+        val renamed = writeDb {
+            val clash = db.rawQuery(
+                "SELECT id FROM collections WHERE name=? COLLATE NOCASE AND id<>?", arrayOf(clean, id.toString())
+            ).use { it.moveToFirst() }
+            if (clash) false else {
+                db.update("collections", ContentValues().apply { put("name", clean) }, "id=?", arrayOf(id.toString()))
+                true
+            }
+        }
+        if (renamed) bump()
+        return renamed
     }
 
     fun deleteCollection(id: Long) {
-        db.delete("collections", "id=?", arrayOf(id.toString()))
-        db.delete("card_collections", "collection_id=?", arrayOf(id.toString()))
+        writeDb {
+            db.delete("collections", "id=?", arrayOf(id.toString()))
+            db.delete("card_collections", "collection_id=?", arrayOf(id.toString()))
+        }
         bump()
     }
 
     fun addToCollection(cardId: Long, collectionId: Long) {
-        db.insertWithOnConflict("card_collections", null, ContentValues().apply {
-            put("card_id", cardId); put("collection_id", collectionId)
-        }, SQLiteDatabase.CONFLICT_IGNORE)
+        writeDb {
+            db.insertWithOnConflict("card_collections", null, ContentValues().apply {
+                put("card_id", cardId); put("collection_id", collectionId)
+            }, SQLiteDatabase.CONFLICT_IGNORE)
+        }
         bump()
     }
 
     fun removeFromCollection(cardId: Long, collectionId: Long) {
-        db.delete("card_collections", "card_id=? AND collection_id=?", arrayOf(cardId.toString(), collectionId.toString()))
+        writeDb {
+            db.delete("card_collections", "card_id=? AND collection_id=?", arrayOf(cardId.toString(), collectionId.toString()))
+        }
         bump()
     }
 
-    fun collectionCards(collectionId: Long): List<Card> = db.rawQuery(
-        """SELECT ca.* FROM cards ca JOIN card_collections cc ON cc.card_id=ca.id
-           WHERE cc.collection_id=? AND ca.deleted_at IS NULL ORDER BY ca.created DESC""",
-        arrayOf(collectionId.toString())
-    ).use { c -> buildList { while (c.moveToNext()) add(c.toCard()) } }
+    fun collectionCards(collectionId: Long): List<Card> = readDb {
+        db.rawQuery(
+            """SELECT ca.* FROM cards ca JOIN card_collections cc ON cc.card_id=ca.id
+               WHERE cc.collection_id=? AND ca.deleted_at IS NULL ORDER BY ca.created DESC""",
+            arrayOf(collectionId.toString())
+        ).use { c -> buildList { while (c.moveToNext()) add(c.toCard()) } }
+    }
 
     fun cardCollectionIds(cardId: Long): List<Long> =
-        db.rawQuery("SELECT collection_id FROM card_collections WHERE card_id=?", arrayOf(cardId.toString()))
-            .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+        readDb {
+            db.rawQuery("SELECT collection_id FROM card_collections WHERE card_id=?", arrayOf(cardId.toString()))
+                .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+        }
 
     // ---------- tasks and events ----------
 
@@ -306,20 +356,22 @@ class Repo(private val ctx: Context) {
         sourceCaptureId: String? = null, deleteSourceOnComplete: Boolean = false,
         calendarEventId: Long? = null,
     ): Long {
-        val id = db.insert("items", null, ContentValues().apply {
-            put("card_id", cardId); put("kind", kind); put("title", title.trim())
-            put("start", start); put("end_time", end); put("all_day", if (allDay) 1 else 0)
-            put("location", location); put("created", System.currentTimeMillis())
-            put("suggested", if (suggested) 1 else 0)
-            put("source_capture_id", sourceCaptureId ?: cardId?.toString())
-            put("delete_source_on_complete", if (deleteSourceOnComplete) 1 else 0)
-            put("calendar_event_id", calendarEventId)
-        })
+        val id = writeDb {
+            db.insert("items", null, ContentValues().apply {
+                put("card_id", cardId); put("kind", kind); put("title", title.trim())
+                put("start", start); put("end_time", end); put("all_day", if (allDay) 1 else 0)
+                put("location", location); put("created", System.currentTimeMillis())
+                put("suggested", if (suggested) 1 else 0)
+                put("source_capture_id", sourceCaptureId ?: cardId?.toString())
+                put("delete_source_on_complete", if (deleteSourceOnComplete) 1 else 0)
+                put("calendar_event_id", calendarEventId)
+            })
+        }
         // A real event (manual or auto-created, not a suggestion) syncs to the phone calendar.
         if (kind == "event" && !suggested && calendarEventId == null && CalendarSync.shouldSync(ctx)) {
             item(id)?.let { added ->
                 CalendarSync.insertEvent(ctx, added)?.let { eventId ->
-                    db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString()))
+                    writeDb { db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString())) }
                 }
             }
         }
@@ -329,15 +381,17 @@ class Repo(private val ctx: Context) {
 
     /** The person tapped to add a suggestion: it becomes a real task or event. */
     fun confirmItem(id: Long, deleteSourceOnComplete: Boolean? = null): PlanItem? {
-        db.update("items", ContentValues().apply {
-            put("suggested", 0)
-            if (deleteSourceOnComplete != null) put("delete_source_on_complete", if (deleteSourceOnComplete) 1 else 0)
-        }, "id=?", arrayOf(id.toString()))
+        writeDb {
+            db.update("items", ContentValues().apply {
+                put("suggested", 0)
+                if (deleteSourceOnComplete != null) put("delete_source_on_complete", if (deleteSourceOnComplete) 1 else 0)
+            }, "id=?", arrayOf(id.toString()))
+        }
         bump()
         item(id)?.let { current ->
             if (current.kind == "event" && current.calendarEventId == null && CalendarSync.shouldSync(ctx)) {
                 CalendarSync.insertEvent(ctx, current)?.let { eventId ->
-                    db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString()))
+                    writeDb { db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString())) }
                     bump()
                 }
             }
@@ -346,7 +400,7 @@ class Repo(private val ctx: Context) {
     }
 
     fun setCalendarEventId(id: Long, eventId: Long?) {
-        db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString()))
+        writeDb { db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString())) }
         bump()
     }
 
@@ -366,8 +420,10 @@ class Repo(private val ctx: Context) {
 
     /** Suggestions found in captures that the person hasn't added or dismissed yet. */
     fun suggestedItems(): List<PlanItem> =
-        db.rawQuery("SELECT * FROM items WHERE suggested=1 AND done=0 ORDER BY start IS NULL, start, created DESC", null)
-            .use { c -> buildList { while (c.moveToNext()) add(c.toItem()) } }
+        readDb {
+            db.rawQuery("SELECT * FROM items WHERE suggested=1 AND done=0 ORDER BY start IS NULL, start, created DESC", null)
+                .use { c -> buildList { while (c.moveToNext()) add(c.toItem()) } }
+        }
 
     fun updateItem(item: PlanItem) {
         var eventId = item.calendarEventId
@@ -382,14 +438,16 @@ class Repo(private val ctx: Context) {
                 eventId = CalendarSync.insertEvent(ctx, item)
             }
         }
-        db.update("items", ContentValues().apply {
-            put("kind", item.kind); put("title", item.title); put("start", item.start)
-            put("end_time", item.end); put("all_day", if (item.allDay) 1 else 0)
-            put("location", item.location); put("done", if (item.done) 1 else 0)
-            put("source_capture_id", item.sourceCaptureId ?: item.cardId?.toString())
-            put("delete_source_on_complete", if (item.deleteSourceOnComplete) 1 else 0)
-            put("calendar_event_id", eventId)
-        }, "id=?", arrayOf(item.id.toString()))
+        writeDb {
+            db.update("items", ContentValues().apply {
+                put("kind", item.kind); put("title", item.title); put("start", item.start)
+                put("end_time", item.end); put("all_day", if (item.allDay) 1 else 0)
+                put("location", item.location); put("done", if (item.done) 1 else 0)
+                put("source_capture_id", item.sourceCaptureId ?: item.cardId?.toString())
+                put("delete_source_on_complete", if (item.deleteSourceOnComplete) 1 else 0)
+                put("calendar_event_id", eventId)
+            }, "id=?", arrayOf(item.id.toString()))
+        }
         bump()
     }
 
@@ -397,37 +455,44 @@ class Repo(private val ctx: Context) {
         item(id)?.let { current ->
             if (current.calendarEventId != null) CalendarSync.deleteEvent(ctx, current.calendarEventId)
         }
-        db.delete("items", "id=?", arrayOf(id.toString()))
+        writeDb { db.delete("items", "id=?", arrayOf(id.toString())) }
         bump()
     }
 
     private fun deleteCalendarEventsForCard(cardId: Long) {
-        db.rawQuery("SELECT calendar_event_id FROM items WHERE card_id=? AND calendar_event_id IS NOT NULL", arrayOf(cardId.toString()))
-            .use { c ->
-                while (c.moveToNext()) CalendarSync.deleteEvent(ctx, c.getLong(0))
-            }
+        val eventIds = readDb {
+            db.rawQuery("SELECT calendar_event_id FROM items WHERE card_id=? AND calendar_event_id IS NOT NULL", arrayOf(cardId.toString()))
+                .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+        }
+        eventIds.forEach { CalendarSync.deleteEvent(ctx, it) }
     }
 
     fun item(id: Long): PlanItem? =
-        db.rawQuery("SELECT * FROM items WHERE id=?", arrayOf(id.toString())).use { c ->
-            if (c.moveToFirst()) c.toItem() else null
+        readDb {
+            db.rawQuery("SELECT * FROM items WHERE id=?", arrayOf(id.toString())).use { c ->
+                if (c.moveToFirst()) c.toItem() else null
+            }
         }
 
     fun items(kind: String? = null): List<PlanItem> {
         val sql = if (kind == null) "SELECT * FROM items WHERE suggested=0 ORDER BY done, start IS NULL, start, created DESC"
         else "SELECT * FROM items WHERE suggested=0 AND kind=? ORDER BY done, start IS NULL, start, created DESC"
-        return db.rawQuery(sql, kind?.let { arrayOf(it) }).use { c ->
-            buildList { while (c.moveToNext()) add(c.toItem()) }
+        return readDb {
+            db.rawQuery(sql, kind?.let { arrayOf(it) }).use { c ->
+                buildList { while (c.moveToNext()) add(c.toItem()) }
+            }
         }
     }
 
     fun itemsForCard(cardId: Long): List<PlanItem> =
-        db.rawQuery("SELECT * FROM items WHERE card_id=? ORDER BY start", arrayOf(cardId.toString()))
-            .use { c -> buildList { while (c.moveToNext()) add(c.toItem()) } }
+        readDb {
+            db.rawQuery("SELECT * FROM items WHERE card_id=? ORDER BY start", arrayOf(cardId.toString()))
+                .use { c -> buildList { while (c.moveToNext()) add(c.toItem()) } }
+        }
 
     fun deleteItemsForCard(cardId: Long) {
         deleteCalendarEventsForCard(cardId)
-        db.delete("items", "card_id=?", arrayOf(cardId.toString()))
+        writeDb { db.delete("items", "card_id=?", arrayOf(cardId.toString())) }
         bump()
     }
 
@@ -435,8 +500,10 @@ class Repo(private val ctx: Context) {
 
     /** Flushes the SQLite WAL so space.db is a complete, self-contained file. */
     fun checkpointWal() {
-        runCatching {
-            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+        writeDb {
+            runCatching {
+                db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            }
         }
     }
 
@@ -446,30 +513,39 @@ class Repo(private val ctx: Context) {
     fun replaceDatabase(source: File): Boolean {
         val target = databaseFile()
         val backup = File(target.path + ".restore-bak")
-        return try {
-            runCatching { db.close() }
-            if (target.exists()) target.copyTo(backup, overwrite = true)
-            target.parentFile?.mkdirs()
-            File(target.path + "-wal").delete()
-            File(target.path + "-shm").delete()
-            source.copyTo(target, overwrite = true)
-            db = Db(ctx).writableDatabase
-            backup.delete()
-            bump()
-            true
-        } catch (_: Exception) {
-            runCatching {
-                if (backup.exists()) backup.copyTo(target, overwrite = true)
+        val l = dbLock.writeLock()
+        l.lock()
+        try {
+            return try {
+                runCatching { db.close() }
+                if (target.exists()) target.copyTo(backup, overwrite = true)
+                target.parentFile?.mkdirs()
                 File(target.path + "-wal").delete()
                 File(target.path + "-shm").delete()
+                source.copyTo(target, overwrite = true)
                 db = Db(ctx).writableDatabase
+                backup.delete()
+                bump()
+                true
+            } catch (_: Exception) {
+                runCatching {
+                    if (backup.exists()) backup.copyTo(target, overwrite = true)
+                    File(target.path + "-wal").delete()
+                    File(target.path + "-shm").delete()
+                    db = Db(ctx).writableDatabase
+                }
+                backup.delete()
+                false
             }
-            backup.delete()
-            false
+        } finally {
+            l.unlock()
         }
     }
 
     fun notifyDataChanged() = bump()
+
+    /** DAO for the messages table in the same space.db database. */
+    fun messageDao(): MessageDao = MessageDao({ db }, ::bump)
 
     // ---------- helpers ----------
 

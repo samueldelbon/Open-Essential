@@ -14,7 +14,9 @@ import android.os.Build
 import com.craft.capturespace.App
 import com.craft.capturespace.R
 import com.craft.capturespace.capture.CaptureActivity
+import com.craft.capturespace.screenshots.ScreenshotActionReceiver
 import com.craft.capturespace.ui.MainActivity
+import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
@@ -24,9 +26,12 @@ object Notifications {
     const val CH_SHORTCUT = "shortcut"
     const val CH_RECORD = "recording"
     const val CH_DOWNLOAD = "model_download"
+    const val CH_MESSAGES = "messages"
+    const val CH_SCREENSHOT = "screenshots"
     private const val ID_SHORTCUT = 1
     const val ID_RECORD = 2
     const val ID_DOWNLOAD = 3
+    const val ID_SCREENSHOT = 4000
 
     fun createChannels(ctx: Context) {
         if (Build.VERSION.SDK_INT < 26) return
@@ -36,6 +41,8 @@ object Notifications {
         nm.createNotificationChannel(NotificationChannel(CH_SHORTCUT, "Atajo de captura", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_RECORD, "Grabación", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_DOWNLOAD, "Descarga de modelos", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_MESSAGES, "Mensajes", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(CH_SCREENSHOT, "Capturas de pantalla detectadas", NotificationManager.IMPORTANCE_HIGH))
     }
 
     fun canPost(ctx: Context): Boolean =
@@ -71,6 +78,41 @@ object Notifications {
         ctx.getSystemService(NotificationManager::class.java).notify(1000 + card.id.toInt(), n)
     }
 
+    /** High-priority prompt after a new screenshot is detected, with Guardar / Descartar actions. */
+    fun screenshotDetected(ctx: Context, mediaId: Long, uri: android.net.Uri, displayName: String?) {
+        if (!canPost(ctx)) return
+        if (Build.VERSION.SDK_INT >= 26) createChannels(ctx)
+        val notifId = ID_SCREENSHOT + (mediaId % 100_000L).toInt()
+        fun actionIntent(action: String, request: Int): PendingIntent = PendingIntent.getBroadcast(
+            ctx, request,
+            Intent(ctx, ScreenshotActionReceiver::class.java).setAction(action)
+                .putExtra(ScreenshotActionReceiver.EXTRA_URI, uri.toString())
+                .putExtra(ScreenshotActionReceiver.EXTRA_MEDIA_ID, mediaId)
+                .putExtra(ScreenshotActionReceiver.EXTRA_DISPLAY_NAME, displayName)
+                .putExtra(ScreenshotActionReceiver.EXTRA_NOTIFICATION_ID, notifId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val content = PendingIntent.getActivity(
+            ctx, notifId,
+            Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = builder(ctx, CH_SCREENSHOT)
+            .setContentTitle("Captura de pantalla detectada")
+            .setContentText("¿Guardarla en tu espacio o descartarla?")
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setContentIntent(content)
+            .setAutoCancel(true)
+            .addAction(Notification.Action.Builder(
+                null, "Guardar", actionIntent(ScreenshotActionReceiver.ACTION_SAVE, notifId * 2)
+            ).build())
+            .addAction(Notification.Action.Builder(
+                null, "Descartar", actionIntent(ScreenshotActionReceiver.ACTION_DISCARD, notifId * 2 + 1)
+            ).build())
+            .build()
+        ctx.getSystemService(NotificationManager::class.java).notify(notifId, n)
+    }
+
     /** Brief confirmation after an explicit reminder/task or event was created automatically. */
     fun autoCreated(ctx: Context, isEvent: Boolean, detail: String) {
         if (!canPost(ctx)) return
@@ -86,6 +128,26 @@ object Notifications {
             .setAutoCancel(true)
             .build()
         ctx.getSystemService(NotificationManager::class.java).notify(if (isEvent) 2102 else 2101, n)
+    }
+
+    /** Local reminder when a snoozed message returns to the Pending tab. */
+    fun snoozedMessage(ctx: Context, messageId: Long, sender: String, text: String) {
+        if (!canPost(ctx)) return
+        if (Build.VERSION.SDK_INT >= 26) createChannels(ctx)
+        val content = PendingIntent.getActivity(
+            ctx, 3000 + messageId.toInt(),
+            Intent(ctx, MainActivity::class.java).putExtra("open", "messages")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = builder(ctx, CH_MESSAGES)
+            .setContentTitle(if (sender.isBlank()) "Mensaje pendiente" else "Mensaje de $sender")
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(content)
+            .setAutoCancel(true)
+            .build()
+        ctx.getSystemService(NotificationManager::class.java).notify(3000 + messageId.toInt(), n)
     }
 
     /** The persistent "notification shortcut": quick capture from the notification shade. */
@@ -173,19 +235,26 @@ object Reminders {
 
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        val pending = goAsync()
         val app = App.instance
-        when (intent.action) {
-            Intent.ACTION_BOOT_COMPLETED -> {
-                Reminders.rescheduleAll(ctx)
-                if (app.settings.notificationShortcut) Notifications.showShortcut(ctx)
-            }
-            ACTION_REMIND -> app.repo.item(intent.getLongExtra("item", -1))?.let {
-                if (!it.done) Notifications.reminder(ctx, it)
-            }
-            ACTION_DONE -> {
-                val id = intent.getLongExtra("item", -1)
-                app.repo.setItemDone(id, true)
-                ctx.getSystemService(NotificationManager::class.java).cancel(5000 + id.toInt())
+        app.scope.launch {
+            try {
+                when (intent.action) {
+                    Intent.ACTION_BOOT_COMPLETED -> {
+                        Reminders.rescheduleAll(ctx)
+                        if (app.settings.notificationShortcut) Notifications.showShortcut(ctx)
+                    }
+                    ACTION_REMIND -> app.repo.item(intent.getLongExtra("item", -1))?.let {
+                        if (!it.done) Notifications.reminder(ctx, it)
+                    }
+                    ACTION_DONE -> {
+                        val id = intent.getLongExtra("item", -1)
+                        app.repo.setItemDone(id, true)
+                        ctx.getSystemService(NotificationManager::class.java).cancel(5000 + id.toInt())
+                    }
+                }
+            } finally {
+                pending.finish()
             }
         }
     }

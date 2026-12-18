@@ -5,16 +5,20 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.compose.runtime.mutableStateMapOf
 import com.craft.capturespace.App
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /** One on-device model file: official name, where it comes from, exact size and SHA-256. */
 data class ModelFile(val name: String, val purpose: String, val url: String, val bytes: Long, val sha256: String)
@@ -93,27 +97,31 @@ object Models {
                     dir(ctx).usableSpace < m.bytes + 50_000_000L -> "Not enough free space on this phone for ${m.name}."
                     else -> {
                         cancel(m)
-                        state[m.name] = ModelState.Verifying
+                        setState(m.name, ModelState.Verifying)
                         val tmp = File(dir(ctx), m.name + ".import")
                         cr.openInputStream(uri)!!.use { i -> FileOutputStream(tmp).use { o -> i.copyTo(o, 1 shl 20) } }
                         when {
-                            tmp.length() != m.bytes -> { tmp.delete(); state[m.name] = ModelState.Failed("Imported file had the wrong size."); "${m.name}: wrong size, not kept." }
-                            sha256(tmp) != m.sha256 -> { tmp.delete(); state[m.name] = ModelState.Failed("Imported file didn't match its SHA-256."); "${m.name}: damaged or a different file, not kept." }
+                            tmp.length() != m.bytes -> { tmp.delete(); setState(m.name, ModelState.Failed("Imported file had the wrong size.")); "${m.name}: wrong size, not kept." }
+                            sha256(tmp) != m.sha256 -> { tmp.delete(); setState(m.name, ModelState.Failed("Imported file didn't match its SHA-256.")); "${m.name}: damaged or a different file, not kept." }
                             else -> {
                                 val f = file(ctx, m); f.delete(); part(ctx, m).delete()
                                 if (!tmp.renameTo(f)) { tmp.delete(); "${m.name} couldn't be saved." }
-                                else { setVerified(m, f.lastModified()); state[m.name] = ModelState.Ready; onReady(ctx); "${m.name} imported and verified." }
+                                else { setVerified(m, f.lastModified()); setState(m.name, ModelState.Ready); onReady(ctx); "${m.name} imported and verified." }
                             }
                         }
                     }
                 }
             } catch (e: Exception) { "Import failed: ${e.message ?: e.javaClass.simpleName}" }
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onDone(msg) }
+            withContext(Dispatchers.Main.immediate) { onDone(msg) }
         }
     }
 
     val state = mutableStateMapOf<String, ModelState>()
-    private val jobs = HashMap<String, Job>()
+    private val jobs = ConcurrentHashMap<String, Job>()
+
+    private suspend fun setState(name: String, value: ModelState) {
+        withContext(Dispatchers.Main.immediate) { state[name] = value }
+    }
 
     fun dir(ctx: Context) = File(ctx.filesDir, "models").apply { mkdirs() }
     fun file(ctx: Context, m: ModelFile) = File(dir(ctx), m.name)
@@ -125,22 +133,21 @@ object Models {
     }
 
     /** Same as [refresh], on the calling (background) thread. */
-    fun refreshNow(ctx: Context) {
-        run {
-            for (m in ALL) {
-                if (jobs[m.name]?.isActive == true) continue
-                val f = file(ctx, m)
-                state[m.name] = when {
-                    !f.exists() -> ModelState.Missing
-                    f.length() != m.bytes -> ModelState.Failed("Wrong size; delete it and download again.")
-                    verifiedStamp(m) == f.lastModified() -> ModelState.Ready
-                    else -> {
-                        state[m.name] = ModelState.Verifying
-                        if (sha256(f) == m.sha256) { setVerified(m, f.lastModified()); ModelState.Ready }
-                        else ModelState.Failed("The file is damaged; delete it and download again.")
-                    }
+    suspend fun refreshNow(ctx: Context) {
+        for (m in ALL) {
+            if (jobs[m.name]?.isActive == true) continue
+            val f = file(ctx, m)
+            val next = when {
+                !f.exists() -> ModelState.Missing
+                f.length() != m.bytes -> ModelState.Failed("Wrong size; delete it and download again.")
+                verifiedStamp(m) == f.lastModified() -> ModelState.Ready
+                else -> {
+                    setState(m.name, ModelState.Verifying)
+                    if (sha256(f) == m.sha256) { setVerified(m, f.lastModified()); ModelState.Ready }
+                    else ModelState.Failed("The file is damaged; delete it and download again.")
                 }
             }
+            setState(m.name, next)
         }
     }
 
@@ -154,11 +161,12 @@ object Models {
     fun download(ctx: Context, m: ModelFile) {
         if (jobs[m.name]?.isActive == true || state[m.name] == ModelState.Ready) return
         jobs[m.name] = App.instance.scope.launch {
-            state[m.name] = try {
+            val result = try {
                 fetch(ctx, m)
             } catch (e: Exception) {
                 ModelState.Failed(if (e is kotlinx.coroutines.CancellationException) "Cancelled." else "Download failed. Check your connection and try again.")
             }
+            withContext(NonCancellable + Dispatchers.Main.immediate) { state[m.name] = result }
         }
         DownloadService.start(ctx.applicationContext)
     }
@@ -188,7 +196,7 @@ object Models {
         cancel(m)
         file(ctx, m).delete(); part(ctx, m).delete()
         App.instance.settings.prefs.edit().remove("model_ok_" + m.name).apply()
-        state[m.name] = ModelState.Missing
+        App.instance.scope.launch(Dispatchers.Main.immediate) { state[m.name] = ModelState.Missing }
     }
 
     private suspend fun fetch(ctx: Context, m: ModelFile): ModelState {
@@ -199,36 +207,39 @@ object Models {
         if (dir(ctx).usableSpace < need + 50_000_000L) return ModelState.Failed("Not enough free space on this phone.")
         if (need > 0) {
             val c = URL(m.url).openConnection() as HttpURLConnection
-            c.connectTimeout = 20_000; c.readTimeout = 30_000
-            if (part.length() > 0) c.setRequestProperty("Range", "bytes=${part.length()}-")
-            val code = c.responseCode
-            val append = code == 206
-            if (code != 200 && code != 206) { c.disconnect(); return ModelState.Failed("The download server answered $code. Try again later.") }
-            if (!append) part.delete()
-            c.inputStream.use { input ->
-                FileOutputStream(part, append).use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    var done = part.length()
-                    var last = 0L
-                    while (true) {
-                        if (!currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        done += n
-                        if (done - last > 512 * 1024) { state[m.name] = ModelState.Downloading(done, m.bytes); last = done }
+            try {
+                c.connectTimeout = 20_000; c.readTimeout = 30_000
+                if (part.length() > 0) c.setRequestProperty("Range", "bytes=${part.length()}-")
+                val code = c.responseCode
+                val append = code == 206
+                if (code != 200 && code != 206) return ModelState.Failed("The download server answered $code. Try again later.")
+                if (!append) part.delete()
+                c.inputStream.use { input ->
+                    FileOutputStream(part, append).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var done = part.length()
+                        var last = 0L
+                        while (true) {
+                            if (!currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            if (done - last > 512 * 1024) { setState(m.name, ModelState.Downloading(done, m.bytes)); last = done }
+                        }
                     }
                 }
+            } finally {
+                c.disconnect()
             }
-            c.disconnect()
         }
-        state[m.name] = ModelState.Verifying
+        setState(m.name, ModelState.Verifying)
         if (part.length() != m.bytes) return ModelState.Failed("The download was incomplete. Tap Download to continue.")
         if (sha256(part) != m.sha256) { part.delete(); return ModelState.Failed("The download was damaged and was removed. Tap Download to try again.") }
         val f = file(ctx, m)
         if (!part.renameTo(f)) return ModelState.Failed("The file couldn't be saved.")
         setVerified(m, f.lastModified())
-        state[m.name] = ModelState.Ready
+        setState(m.name, ModelState.Ready)
         onReady(ctx)
         return ModelState.Ready
     }

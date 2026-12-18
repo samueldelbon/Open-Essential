@@ -22,6 +22,9 @@ import com.craft.capturespace.data.TYPE_IMAGE
 import com.craft.capturespace.data.TYPE_NOTE
 import com.craft.capturespace.data.TYPE_VOICE
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -112,13 +115,14 @@ object Pipeline {
         if (LocalAi.ready || CloudAi.configured || CloudAi.canTranscribe) repo.cardsWithStatus(Status.NO_KEY).forEach { process(ctx, it.id) }
     }
 
-    fun process(ctx: Context, id: Long) = process(ctx, id, allowRetrySchedule = true)
+    suspend fun process(ctx: Context, id: Long) = process(ctx, id, allowRetrySchedule = true)
 
     /** Entry point for the WorkManager retry worker: the worker itself owns the backoff retry. */
-    internal fun processFromWorker(ctx: Context, id: Long) =
-        process(ctx, id, allowRetrySchedule = false)
+    internal fun processFromWorker(ctx: Context, id: Long) {
+        runBlocking { process(ctx, id, allowRetrySchedule = false) }
+    }
 
-    private fun process(ctx: Context, id: Long, allowRetrySchedule: Boolean) {
+    private suspend fun process(ctx: Context, id: Long, allowRetrySchedule: Boolean) {
         synchronized(running) { if (!running.add(id)) return }
         try {
             do {
@@ -130,7 +134,13 @@ object Pipeline {
         }
     }
 
-    private fun run(ctx: Context, id: Long, allowRetrySchedule: Boolean = true) {
+    private val runMutex = Mutex()
+
+    private suspend fun run(ctx: Context, id: Long, allowRetrySchedule: Boolean = true) {
+        runMutex.withLock { runLocked(ctx, id, allowRetrySchedule) }
+    }
+
+    private fun runLocked(ctx: Context, id: Long, allowRetrySchedule: Boolean = true) {
         val app = App.instance
         val repo = app.repo
         val card = repo.card(id) ?: return
@@ -293,7 +303,7 @@ object Pipeline {
     fun stop(id: Long) {
         if (current != id) return
         synchronized(stopped) { stopped.add(id) }
-        LocalAi.cancel()
+        if (current == id) LocalAi.cancel()
     }
 
     private fun stopCheck(id: Long, timedOut: java.util.concurrent.atomic.AtomicBoolean) {
