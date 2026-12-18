@@ -26,11 +26,12 @@ sealed class Screen {
     data object Home : Screen()
     data class Detail(val id: Long) : Screen()
     data class Collection(val id: Long) : Screen()
-    data object Search : Screen()
+    data class Search(val query: String = "") : Screen()
     data object Settings : Screen()
     data object Trash : Screen()
     data object Onboarding : Screen()
     data object Models : Screen()
+    data object Messages : Screen()
 }
 
 class Nav(start: Screen) {
@@ -40,11 +41,61 @@ class Nav(start: Screen) {
     fun push(s: Screen) { stack.add(s) }
     fun pop(): Boolean = if (stack.size > 1) { stack.removeAt(stack.lastIndex); true } else false
     fun reset(s: Screen) { stack.clear(); stack.add(s) }
+
+    /** Writes the back stack and the selected home tab so a rotation restores the same page. */
+    fun save(outState: Bundle) {
+        outState.putStringArrayList(KEY_NAV_STACK, ArrayList(stack.map { it.encode() }))
+        outState.putInt(KEY_NAV_TAB, homeTab)
+    }
+
+    companion object {
+        fun restore(savedInstanceState: Bundle?, fallback: Screen): Nav {
+            val restored = savedInstanceState?.getStringArrayList(KEY_NAV_STACK)
+                ?.mapNotNull { decodeScreen(it) }
+                .orEmpty()
+            val nav = Nav(restored.firstOrNull() ?: fallback)
+            restored.drop(1).forEach { nav.stack.add(it) }
+            nav.homeTab = savedInstanceState?.getInt(KEY_NAV_TAB, 0) ?: 0
+            return nav
+        }
+    }
+}
+
+private const val KEY_NAV_STACK = "capturespace.nav.stack"
+private const val KEY_NAV_TAB = "capturespace.nav.homeTab"
+
+private fun Screen.encode(): String = when (this) {
+    Screen.Home -> "home"
+    is Screen.Detail -> "detail:$id"
+    is Screen.Collection -> "collection:$id"
+    is Screen.Search -> "search:$query"
+    Screen.Settings -> "settings"
+    Screen.Trash -> "trash"
+    Screen.Onboarding -> "onboarding"
+    Screen.Models -> "models"
+    Screen.Messages -> "messages"
+}
+
+private fun decodeScreen(value: String): Screen? {
+    val sep = value.indexOf(':')
+    val name = if (sep < 0) value else value.substring(0, sep)
+    val arg = if (sep < 0) "" else value.substring(sep + 1)
+    return when (name) {
+        "home" -> Screen.Home
+        "detail" -> arg.toLongOrNull()?.let { Screen.Detail(it) }
+        "collection" -> arg.toLongOrNull()?.let { Screen.Collection(it) }
+        "search" -> Screen.Search(arg)
+        "settings" -> Screen.Settings
+        "trash" -> Screen.Trash
+        "onboarding" -> Screen.Onboarding
+        "models" -> Screen.Models
+        "messages" -> Screen.Messages
+        else -> null
+    }
 }
 
 class MainActivity : ComponentActivity() {
     private lateinit var nav: Nav
-    private var themeMode by mutableIntStateOf(0)
 
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -52,14 +103,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val s = App.instance.settings
-        themeMode = s.theme
-        nav = Nav(if (s.onboarded) Screen.Home else Screen.Onboarding)
-        handle(intent)
+        ThemeStore.init(applicationContext)
+        // After a rotation (or process recreation with saved state) the stack comes back from the
+        // Bundle; only a fresh launch handles the intent that started the activity.
+        nav = Nav.restore(savedInstanceState, if (s.onboarded) Screen.Home else Screen.Onboarding)
+        if (savedInstanceState == null) handle(intent)
         setContent {
-            SpaceTheme(themeMode) {
+            val theme by ThemeStore.theme.collectAsState()
+            SpaceTheme(theme) {
                 // The chosen theme (not only the system's) decides the status/navigation bar icons,
                 // so dark icons never sit on the OLED black page and vice versa.
-                val dark = when (themeMode) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
+                val dark = isDarkAppTheme(theme, isSystemInDarkTheme())
                 SideEffect {
                     val controller = androidx.core.view.WindowCompat.getInsetsController(
                         this@MainActivity.window, this@MainActivity.window.decorView
@@ -82,10 +136,11 @@ class MainActivity : ComponentActivity() {
                             Screen.Home -> HomeScreen(nav)
                             is Screen.Detail -> Centered { DetailScreen(nav, screen.id) }
                             is Screen.Collection -> CollectionScreen(nav, screen.id)
-                            Screen.Search -> Centered(960) { SearchScreen(nav) }
-                            Screen.Settings -> Centered { SettingsScreen(nav, onTheme = { themeMode = it }) }
+                            is Screen.Search -> Centered(960) { SearchScreen(nav, screen.query) }
+                            Screen.Settings -> Centered { SettingsScreen(nav) }
                             Screen.Trash -> Centered { TrashScreen(nav) }
                             Screen.Models -> Centered { ModelsScreen(nav) }
+                            Screen.Messages -> Centered { com.craft.capturespace.messages.ui.MessagesScreen(nav) }
                             Screen.Onboarding -> Centered { OnboardingScreen {
                                 s.onboarded = true
                                 if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -103,6 +158,11 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        nav.save(outState)
+    }
+
     override fun onResume() { super.onResume(); App.visible = true }
     override fun onPause() { super.onPause(); App.visible = false }
 
@@ -111,8 +171,9 @@ class MainActivity : ComponentActivity() {
         val card = i.getLongExtra("card", -1)
         if (card > 0) { nav.reset(Screen.Home); nav.push(Screen.Detail(card)) }
         when (i.getStringExtra("open")) {
-            "search" -> { nav.reset(Screen.Home); nav.push(Screen.Search) }
+            "search" -> { nav.reset(Screen.Home); nav.push(Screen.Search()) }
             "tasks" -> { nav.reset(Screen.Home); nav.homeTab = 3 }
+            "messages" -> { nav.reset(Screen.Home); nav.push(Screen.Messages) }
         }
     }
 }

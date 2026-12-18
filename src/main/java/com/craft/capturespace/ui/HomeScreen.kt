@@ -2,9 +2,15 @@
 
 package com.craft.capturespace.ui
 
+import android.Manifest
+import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
+import android.provider.CalendarContract
 import android.text.format.DateFormat
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -41,18 +47,25 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.craft.capturespace.App
 import com.craft.capturespace.capture.CaptureActivity
 import com.craft.capturespace.capture.Importer
 import com.craft.capturespace.capture.LinkPreview
+import com.craft.capturespace.data.CalendarEventItem
+import com.craft.capturespace.data.CalendarReader
 import com.craft.capturespace.data.Card
 import com.craft.capturespace.data.Notices
 import com.craft.capturespace.data.PlanItem
 import com.craft.capturespace.data.Reminders
+import com.craft.capturespace.data.Repo
 import com.craft.capturespace.data.Status
 import com.craft.capturespace.data.TYPE_IMAGE
 import com.craft.capturespace.data.TYPE_NOTE
 import com.craft.capturespace.data.TYPE_VOICE
+import com.craft.capturespace.messages.data.MessageStatus
 import com.craft.capturespace.shortcuts.Haptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -66,14 +79,14 @@ import java.util.Date
 fun HomeScreen(nav: Nav) {
     val t = LocalTones.current
     val ctx = LocalContext.current
+    val pendingMessages by repoTableState(Repo.Table.MESSAGES) { it.messageDao().byStatus(MessageStatus.PENDING).size }
+    var dayOpen by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(t.bg).statusBarsPadding()) {
-        // No title bar, as in the current original. This phone has no capture key, so a small
-        // capture button sits at the top right: tap for the capture menu, hold to record voice.
-        // It floats over the page instead of taking a row, so the headline starts right under
-        // the status bar as in the original.
-        val captureButton: @Composable (Modifier) -> Unit = { m ->
+        // One fixed top bar: the wordmark, the "MI DÍA" pill and the two round shortcuts
+        // (messages and capture) that used to float over the page.
+        val captureButton: @Composable () -> Unit = {
             Box(
-                m.padding(end = 10.dp, top = 6.dp).size(40.dp).clip(CircleShape).background(t.chip).combinedClickable(
+                Modifier.size(40.dp).clip(CircleShape).background(t.chip).combinedClickable(
                     onClick = { Haptics.tap(ctx); ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION).putExtra("mode", "menu")) },
                     onLongClick = { Haptics.tap(ctx); ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION).putExtra("mode", "voice")) },
                     onClickLabel = "Nueva captura", onLongClickLabel = "Grabar voz"
@@ -89,20 +102,38 @@ fun HomeScreen(nav: Nav) {
             }
         }
         BackHandlerCompat(nav.homeTab != 0) { nav.homeTab = 0 }
+        if (nav.homeTab == 0) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.widthIn(max = 960.dp).fillMaxWidth()) {
+                    BentoHeader(
+                        onOpenDay = { dayOpen = true },
+                        trailing = {
+                            MessagesShortcut(
+                                count = pendingMessages ?: 0,
+                                onClick = { nav.push(Screen.Messages) },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            captureButton()
+                        },
+                    )
+                }
+            }
+        }
         Box(Modifier.weight(1f)) {
             when (nav.homeTab) {
-                0 -> Centered(960) { BentoHome(nav) }
+                0 -> Centered(960) {
+                    BentoHome(nav, dayOpen, onCloseDay = { dayOpen = false })
+                }
                 1 -> LibraryTab(nav)
                 2 -> CollectionsTab(nav)
                 else -> Centered { TasksTab() }
             }
-            if (nav.homeTab == 0) captureButton(Modifier.align(Alignment.TopEnd))
         }
         BottomNav(
             tab = nav.homeTab,
             onTab = { if (nav.homeTab != it) Haptics.tap(ctx); nav.homeTab = it },
             onSettings = { Haptics.tap(ctx); nav.push(Screen.Settings) },
-            onSearch = { Haptics.tap(ctx); nav.push(Screen.Search) },
+            onSearch = { Haptics.tap(ctx); nav.push(Screen.Search()) },
         )
     }
 }
@@ -110,6 +141,52 @@ fun HomeScreen(nav: Nav) {
 @Composable
 private fun BackHandlerCompat(enabled: Boolean, onBack: () -> Unit) =
     androidx.activity.compose.BackHandler(enabled, onBack)
+
+/**
+ * Like [repoState], but only reloads when the tables the caller reads change. An edit to a task no
+ * longer reloads the capture grid, and a new message no longer reloads the agenda.
+ */
+@Composable
+private fun <T> repoTableState(table: Repo.Table, vararg keys: Any?, load: (Repo) -> T): State<T?> {
+    val repo = App.instance.repo
+    val ver by repo.changesFor(table).collectAsState()
+    return produceState<T?>(initialValue = null, ver, *keys) {
+        value = withContext(Dispatchers.IO) { load(repo) }
+    }
+}
+
+/**
+ * Round shortcut to the Messages inbox, with an amber badge while there are pending messages.
+ * It floats next to the capture button in the Bento header.
+ */
+@Composable
+private fun MessagesShortcut(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    Box(modifier.size(40.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxSize().clip(CircleShape).background(t.chip).clickable(
+                onClickLabel = "Abrir mensajes",
+                onClick = { Haptics.tap(ctx); onClick() },
+            ),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Ico.Message, t.text, 20.dp) }
+        if (count >= 1) {
+            Box(
+                Modifier.align(Alignment.TopEnd)
+                    .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                    .clip(CircleShape).background(t.amber).padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (count > 99) "99+" else count.toString(),
+                    color = t.bg, fontFamily = FontFamily.Monospace, fontSize = 9.sp,
+                    fontWeight = FontWeight.Medium, maxLines = 1,
+                )
+            }
+        }
+    }
+}
 
 /**
  * The bottom bar of the current Essential Space layout: a round button on the left (settings, where
@@ -187,12 +264,11 @@ fun CaptureBar(onNote: () -> Unit, onPhoto: () -> Unit, onVoice: () -> Unit) {
  * capture row. The progress card below listens to those states, so it needs no extra dependency.
  */
 @Composable
-private fun BentoHome(nav: Nav) {
+private fun BentoHome(nav: Nav, dayOpen: Boolean, onCloseDay: () -> Unit) {
     val t = LocalTones.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = App.instance.repo
-    var dayOpen by rememberSaveable { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         Notices.messages.collectLatest { msg ->
@@ -201,38 +277,73 @@ private fun BentoHome(nav: Nav) {
             notice = null
         }
     }
-    val cards by repoState { it.cards() }
-    val confirmed by repoState { it.items() }
-    val suggested by repoState { it.suggestedItems() }
+    // Read-only device calendar events for the AGENDA card. Permission is requested only from the
+    // compact "Conectar calendario" chip, and events reload every time the screen resumes.
+    var calendarGranted by remember { mutableStateOf(CalendarReader.hasPermission(ctx)) }
+    var calendarEvents by remember { mutableStateOf<List<CalendarEventItem>>(emptyList()) }
+    var calendarRefresh by remember { mutableStateOf(0) }
+    val calendarPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        calendarGranted = granted
+        if (granted) calendarRefresh++
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                calendarGranted = CalendarReader.hasPermission(ctx)
+                calendarRefresh++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(calendarGranted, calendarRefresh) {
+        calendarEvents = if (calendarGranted) CalendarReader.readTodayEvents(ctx) else emptyList()
+    }
+    val cards by repoTableState(Repo.Table.CARDS) { it.cards() }
+    val confirmed by repoTableState(Repo.Table.ITEMS) { it.items() }
+    val suggested by repoTableState(Repo.Table.ITEMS) { it.suggestedItems() }
     val all = cards ?: return
-    val plan = (confirmed ?: return) + (suggested ?: return)
+    val confirmedItems = confirmed ?: return
+    val suggestedItems = suggested ?: return
+    val plan = remember(confirmedItems, suggestedItems) { confirmedItems + suggestedItems }
 
     val todayStart = startOfToday()
     val todayEnd = todayStart + 86_400_000L
     // Active tasks stay visible even when the AI couldn't pin them to a date: today's first,
     // then the ones without a time, then anything planned ahead.
-    val pendingTasks = plan
-        .filter { it.kind == "task" && !it.done }
-        .sortedWith(
-            compareBy<PlanItem> {
-                when {
-                    it.start == null -> 1
-                    it.start < todayEnd -> 0
-                    else -> 2
-                }
-            }.thenBy { it.start ?: Long.MAX_VALUE }
-        )
-    val doneToday = plan.count { it.kind == "task" && it.done && it.start != null && it.start < todayEnd }
-    val eventsToday = plan
-        .filter { it.kind == "event" && !it.done && (it.end ?: it.start ?: todayStart) >= todayStart && (it.start ?: todayStart) < todayEnd }
-        .sortedBy { it.start ?: Long.MAX_VALUE }
-    // The analysis pipeline walks captures through PENDING -> PROCESSING -> UPDATING -> DONE.
-    val processing = all.firstOrNull {
-        it.status == Status.PENDING || it.status == Status.PROCESSING ||
-            it.status == Status.UPDATING || it.status == Status.RETRYING
+    val pendingTasks = remember(plan, todayStart, todayEnd) {
+        plan
+            .filter { it.kind == "task" && !it.done }
+            .sortedWith(
+                compareBy<PlanItem> {
+                    when {
+                        it.start == null -> 1
+                        it.start < todayEnd -> 0
+                        else -> 2
+                    }
+                }.thenBy { it.start ?: Long.MAX_VALUE }
+            )
     }
-    val recent = all.take(4)
-    val recentCollections by repoState(recent.map { it.id }) { r ->
+    val doneToday = remember(plan, todayEnd) {
+        plan.count { it.kind == "task" && it.done && it.start != null && it.start < todayEnd }
+    }
+    val eventsToday = remember(plan, todayStart, todayEnd) {
+        plan
+            .filter { it.kind == "event" && !it.done && (it.end ?: it.start ?: todayStart) >= todayStart && (it.start ?: todayStart) < todayEnd }
+            .sortedBy { it.start ?: Long.MAX_VALUE }
+    }
+    // The analysis pipeline walks captures through PENDING -> PROCESSING -> UPDATING -> DONE.
+    val processing = remember(all) {
+        all.firstOrNull {
+            it.status == Status.PENDING || it.status == Status.PROCESSING ||
+                it.status == Status.UPDATING || it.status == Status.RETRYING
+        }
+    }
+    val recent = remember(all) { all.take(4) }
+    val recentCollections by repoTableState(Repo.Table.COLLECTIONS, recent.map { it.id }) { r ->
         val names = r.collections().associate { it.id to it.name }
         recent.associate { c -> c.id to r.cardCollectionIds(c.id).mapNotNull { names[it] } }
     }
@@ -270,8 +381,6 @@ private fun BentoHome(nav: Nav) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item(key = "header") { BentoHeader(onOpenDay = { dayOpen = true }) }
-
         notice?.let { msg ->
             item(key = "notice") {
                 val shape = RoundedCornerShape(14.dp)
@@ -287,10 +396,28 @@ private fun BentoHome(nav: Nav) {
         }
 
         item(key = "agenda-title") {
-            BentoSection("AGENDA · TAREAS DEL DÍA", "VER TODO") { nav.homeTab = 3 }
+            BentoSection(
+                "AGENDA",
+                "VER TODO",
+                onAction = { nav.homeTab = 3 },
+                trailing = if (!calendarGranted) {
+                    {
+                        CalendarConnectChip(
+                            onClick = { calendarPermission.launch(Manifest.permission.READ_CALENDAR) }
+                        )
+                    }
+                } else null,
+            )
         }
         item(key = "agenda") {
-            AgendaBento(pendingTasks, doneToday, onOpen = { nav.homeTab = 3 })
+            AgendaBento(
+                tasks = pendingTasks,
+                events = eventsToday,
+                calendarEvents = calendarEvents,
+                doneToday = doneToday,
+                onOpenCalendarEvent = { id -> openCalendarEvent(ctx, id) },
+                onOpen = { nav.homeTab = 3 },
+            )
         }
 
         item(key = "capture-title") { BentoSection("CAPTURA RÁPIDA") }
@@ -335,38 +462,34 @@ private fun BentoHome(nav: Nav) {
             events = eventsToday,
             doneToday = doneToday,
             capturesToday = all.count { it.created >= todayStart },
-            onOpenTasks = { dayOpen = false; nav.homeTab = 3 },
-            onClose = { dayOpen = false },
+            onOpenTasks = { onCloseDay(); nav.homeTab = 3 },
+            onClose = onCloseDay,
         )
     }
 }
 
 @Composable
-private fun BentoHeader(onOpenDay: () -> Unit) {
+private fun BentoHeader(
+    onOpenDay: () -> Unit,
+    trailing: @Composable RowScope.() -> Unit,
+) {
     val t = LocalTones.current
     val ctx = LocalContext.current
-    // The round capture shortcut floats at the top right of HomeScreen; leave room for it.
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp, end = 52.dp, bottom = 2.dp)) {
+    // Top bar: wordmark on the left, then the "MI DÍA" chip and the round shortcuts on the right.
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             "OPEN ESSENTIAL",
             color = t.text, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
-            fontSize = 17.sp, letterSpacing = 3.sp, maxLines = 1
+            fontSize = 16.sp, letterSpacing = 1.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.height(7.dp))
-        // Clean section header; the "MI DÍA" chip is the single trigger for the daily summary.
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "INICIO · RESUMEN DEL DÍA",
-                color = t.text3, fontFamily = FontFamily.Monospace,
-                fontSize = 9.sp, letterSpacing = 1.1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(start = 4.dp, top = 5.dp, bottom = 5.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            DayPill(onClick = { Haptics.tap(ctx); onOpenDay() })
-        }
+        Spacer(Modifier.width(8.dp))
+        DayPill(onClick = { Haptics.tap(ctx); onOpenDay() })
+        Spacer(Modifier.width(6.dp))
+        trailing()
     }
 }
 
@@ -392,7 +515,7 @@ private fun DayPill(onClick: () -> Unit) {
 }
 
 /**
- * The day at a glance, opened from the "INICIO · RESUMEN DEL DÍA" header or the MI DÍA chip:
+ * The day at a glance, opened from the "MI DÍA" chip in the top bar:
  * counts, the active tasks (dated or not) and today's events, with a way to the full list.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -518,7 +641,12 @@ private fun RowScope.SummaryStat(label: String, value: Int, accent: Color) {
 }
 
 @Composable
-private fun BentoSection(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
+private fun BentoSection(
+    title: String,
+    action: String? = null,
+    onAction: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
     val t = LocalTones.current
     val ctx = LocalContext.current
     Row(
@@ -530,6 +658,10 @@ private fun BentoSection(title: String, action: String? = null, onAction: (() ->
             fontSize = 10.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
         )
+        if (trailing != null) {
+            trailing()
+            if (action != null && onAction != null) Spacer(Modifier.width(6.dp))
+        }
         if (action != null && onAction != null) {
             Text(
                 action, color = t.text2, fontFamily = FontFamily.Monospace,
@@ -543,11 +675,36 @@ private fun BentoSection(title: String, action: String? = null, onAction: (() ->
 }
 
 @Composable
-private fun AgendaBento(tasks: List<PlanItem>, doneToday: Int, onOpen: () -> Unit) {
+private fun AgendaBento(
+    tasks: List<PlanItem>,
+    events: List<PlanItem>,
+    calendarEvents: List<CalendarEventItem>,
+    doneToday: Int,
+    onOpenCalendarEvent: (Long) -> Unit,
+    onOpen: () -> Unit,
+) {
     val t = LocalTones.current
     val ctx = LocalContext.current
     val repo = App.instance.repo
     val shape = RoundedCornerShape(20.dp)
+    if (tasks.isEmpty() && events.isEmpty() && calendarEvents.isEmpty()) {
+        Row(
+            Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape)
+                .clickable(onClickLabel = "Abrir tareas") { Haptics.tap(ctx); onOpen() }
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(t.amber))
+            Spacer(Modifier.width(9.dp))
+            Text(
+                "Sin pendientes hoy · $doneToday/${tasks.size + doneToday}",
+                color = t.text2, fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp, letterSpacing = 1.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+        }
+        return
+    }
     Column(
         Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape).padding(16.dp)
     ) {
@@ -571,6 +728,14 @@ private fun AgendaBento(tasks: List<PlanItem>, doneToday: Int, onOpen: () -> Uni
                     Box(Modifier.fillMaxWidth().height(1.dp).background(t.border))
                     Spacer(Modifier.height(2.dp))
                 }
+            }
+        }
+        if (calendarEvents.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(t.border))
+            Spacer(Modifier.height(6.dp))
+            calendarEvents.take(5).forEach { event ->
+                CalendarEventRow(event) { onOpenCalendarEvent(event.id) }
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -628,6 +793,72 @@ private fun AgendaTaskRow(item: PlanItem, onDone: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CalendarConnectChip(onClick: () -> Unit) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier.clip(shape).border(1.dp, t.border, shape)
+            .clickable(onClickLabel = "Conectar calendario") { Haptics.tap(ctx); onClick() }
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(5.dp).clip(CircleShape).background(t.amber))
+        Spacer(Modifier.width(5.dp))
+        Text(
+            "CONECTAR CALENDARIO",
+            color = t.text2, fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium, fontSize = 8.sp, letterSpacing = 0.6.sp,
+            maxLines = 1, softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun CalendarEventRow(event: CalendarEventItem, onClick: () -> Unit) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    val accent = event.calendarColor.takeIf { it != 0 }
+        ?.let { Color(it) }
+        ?.takeIf { it.alpha > 0f }
+        ?: t.amber
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .clickable(onClickLabel = "Abrir evento en el calendario") { Haptics.tap(ctx); onClick() }
+            .padding(horizontal = 2.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            if (event.allDay) "TODO EL DÍA" else eventTimeLabel(event.startTimeMillis),
+            color = t.text3, fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium, fontSize = 10.sp, letterSpacing = 0.6.sp,
+            maxLines = 1, softWrap = false,
+            modifier = Modifier.widthIn(min = 74.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            event.title, color = t.text, fontSize = 14.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+private fun eventTimeLabel(startMillis: Long): String =
+    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(Date(startMillis))
+
+private fun openCalendarEvent(ctx: Context, eventId: Long) {
+    try {
+        val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri))
+    } catch (_: Exception) {
+        Toast.makeText(ctx, "No se encontró una app de calendario.", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -844,28 +1075,32 @@ private fun LibraryTab(nav: Nav) {
     val ctx = LocalContext.current
     val settings = App.instance.settings
     var filter by rememberSaveable { mutableStateOf("all") }
-    val cards by repoState { it.cards() }
-    val colsState by repoState { it.collections() }
-    val planState by repoState { it.items() + it.suggestedItems() }
+    val cards by repoTableState(Repo.Table.CARDS) { it.cards() }
+    val colsState by repoTableState(Repo.Table.COLLECTIONS) { it.collections() }
+    val planState by repoTableState(Repo.Table.ITEMS) { it.items() + it.suggestedItems() }
     val cols = colsState.orEmpty()
-    val taskCardIds = planState.orEmpty()
-        .filter { it.kind == "task" }
-        .mapNotNull { it.cardId }
-        .toSet()
+    val taskCardIds = remember(planState) {
+        planState.orEmpty()
+            .filter { it.kind == "task" }
+            .mapNotNull { it.cardId }
+            .toSet()
+    }
     val selected = remember { mutableStateListOf<Long>() }
     var addTo by remember { mutableStateOf<List<Long>?>(null) }
     var collapsedGroups by rememberSaveable { mutableStateOf("") }
     val collapsed = collapsedGroups.split(',').filter { it.isNotEmpty() }.toSet()
     val list = cards ?: return
-    val shown = when (filter) {
-        "image" -> list.filter { it.type == TYPE_IMAGE }
-        "voice" -> list.filter { it.type == TYPE_VOICE }
-        "note" -> list.filter { it.type == TYPE_NOTE && com.craft.capturespace.data.Meta.link(it.meta) == null }
-        "link" -> list.filter { com.craft.capturespace.data.Meta.link(it.meta) != null }
-        else -> list
+    val shown = remember(list, filter) {
+        when (filter) {
+            "image" -> list.filter { it.type == TYPE_IMAGE }
+            "voice" -> list.filter { it.type == TYPE_VOICE }
+            "note" -> list.filter { it.type == TYPE_NOTE && com.craft.capturespace.data.Meta.link(it.meta) == null }
+            "link" -> list.filter { com.craft.capturespace.data.Meta.link(it.meta) != null }
+            else -> list
+        }
     }
-    val suggestion = list.firstOrNull { it.suggestion != null }
-    val groups = captureGroups(shown)
+    val suggestion = remember(list) { list.firstOrNull { it.suggestion != null } }
+    val groups = remember(shown) { captureGroups(shown) }
     val toggleGroup: (String) -> Unit = { id ->
         collapsedGroups = if (id in collapsed) (collapsed - id).joinToString(",") else (collapsed + id).joinToString(",")
     }
@@ -980,17 +1215,19 @@ private fun LibraryTab(nav: Nav) {
 @Composable
 private fun LibraryMonthBar(cards: List<Card>) {
     val t = LocalTones.current
-    val monthStart = Calendar.getInstance().apply {
-        set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-    }.timeInMillis
-    val month = cards.filter { it.created >= monthStart }
-    val parts = listOf(
-        month.count { it.type == TYPE_IMAGE } to ("FOTO" to "FOTOS"),
-        month.count { it.type == TYPE_VOICE } to ("AUDIO" to "AUDIOS"),
-        month.count { it.type == TYPE_NOTE && com.craft.capturespace.data.Meta.link(it.meta) == null } to ("NOTA" to "NOTAS"),
-        month.count { com.craft.capturespace.data.Meta.link(it.meta) != null } to ("ENLACE" to "ENLACES"),
-    ).filter { it.first > 0 }.map { (n, words) -> "$n ${if (n == 1) words.first else words.second}" }
-    val line = if (parts.isEmpty()) "SIN CAPTURAS ESTE MES" else parts.joinToString(" · ") + " ESTE MES"
+    val line = remember(cards) {
+        val monthStart = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val month = cards.filter { it.created >= monthStart }
+        val parts = listOf(
+            month.count { it.type == TYPE_IMAGE } to ("FOTO" to "FOTOS"),
+            month.count { it.type == TYPE_VOICE } to ("AUDIO" to "AUDIOS"),
+            month.count { it.type == TYPE_NOTE && com.craft.capturespace.data.Meta.link(it.meta) == null } to ("NOTA" to "NOTAS"),
+            month.count { com.craft.capturespace.data.Meta.link(it.meta) != null } to ("ENLACE" to "ENLACES"),
+        ).filter { it.first > 0 }.map { (n, words) -> "$n ${if (n == 1) words.first else words.second}" }
+        if (parts.isEmpty()) "SIN CAPTURAS ESTE MES" else parts.joinToString(" · ") + " ESTE MES"
+    }
     val shape = RoundedCornerShape(10.dp)
     Row(
         Modifier.fillMaxWidth().clip(shape).background(t.card).border(1.dp, t.border, shape)
@@ -1215,7 +1452,7 @@ private fun SuggestionBanner(card: Card, nav: Nav) {
 fun AddToCollectionDialog(cardIds: List<Long>, onDone: () -> Unit) {
     val t = LocalTones.current
     val repo = App.instance.repo
-    val cols by repoState { it.collections() }
+    val cols by repoTableState(Repo.Table.COLLECTIONS) { it.collections() }
     var newName by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
@@ -1253,7 +1490,7 @@ fun AddToCollectionDialog(cardIds: List<Long>, onDone: () -> Unit) {
 @Composable
 private fun CollectionsTab(nav: Nav) {
     val t = LocalTones.current
-    val cols by repoState { it.collections() }
+    val cols by repoTableState(Repo.Table.COLLECTIONS) { it.collections() }
     var creating by remember { mutableStateOf(false) }
     val list = cols ?: return
     LazyVerticalStaggeredGrid(
@@ -1356,17 +1593,24 @@ fun CreateCollectionDialog(onDone: (Long?) -> Unit) {
 private fun TasksTab() {
     val t = LocalTones.current
     val ctx = LocalContext.current
-    val items by repoState { it.items() }
+    val items by repoTableState(Repo.Table.ITEMS) { it.items() }
     var editing by remember { mutableStateOf<PlanItem?>(null) }
     var showDone by rememberSaveable { mutableStateOf(false) }
     val all = items ?: return
+    val todayStart = startOfToday()
     val now = System.currentTimeMillis()
-    val events = all.filter { it.kind == "event" && !it.done && (it.end ?: it.start ?: now) >= startOfToday() }
-    val tasks = all.filter { it.kind == "task" && !it.done }
-    val doneOrPast = all.filter { it.done || (it.kind == "event" && (it.end ?: it.start ?: now) < startOfToday()) }
-    val todayEnd = startOfToday() + 86_400_000L
-    val eToday = events.count { (it.start ?: 0) < todayEnd }
-    val tToday = tasks.count { it.start != null && it.start < todayEnd }
+    val events = remember(all, todayStart) {
+        val at = System.currentTimeMillis()
+        all.filter { it.kind == "event" && !it.done && (it.end ?: it.start ?: at) >= todayStart }
+    }
+    val tasks = remember(all) { all.filter { it.kind == "task" && !it.done } }
+    val doneOrPast = remember(all, todayStart) {
+        val at = System.currentTimeMillis()
+        all.filter { it.done || (it.kind == "event" && (it.end ?: it.start ?: at) < todayStart) }
+    }
+    val todayEnd = todayStart + 86_400_000L
+    val eToday = remember(events, todayEnd) { events.count { (it.start ?: 0) < todayEnd } }
+    val tToday = remember(tasks, todayEnd) { tasks.count { it.start != null && it.start < todayEnd } }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {

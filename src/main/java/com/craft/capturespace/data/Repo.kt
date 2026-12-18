@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.craft.capturespace.messages.data.MessageDao
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -15,7 +16,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
 /** Days a deleted capture stays in Trash (the original shows the same 30-day rule). */
 const val TRASH_DAYS = 30
 
-private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 7) {
+private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 8) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE cards(
@@ -63,6 +64,10 @@ private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 7) {
                 calendar_event_id INTEGER)"""
         )
         db.execSQL(MessageDao.CREATE_TABLE)
+        createIndices(db)
+        // FTS5 is part of the SQLite bundled with supported Android versions; the guard only keeps
+        // an unusual build from preventing the app from opening its database.
+        runCatching { createCardSearch(db) }
     }
 
     // Version 2: tasks and events the AI finds are stored as suggestions (suggested = 1) and only
@@ -94,6 +99,63 @@ private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "space.db", null, 7) {
         if (oldVersion < 7) {
             db.execSQL(MessageDao.CREATE_TABLE)
         }
+        // Version 8: indexes for the lookups every screen makes, plus an FTS5 index over the text a
+        // capture holds. Triggers keep it in sync, so searching no longer loads the whole table.
+        if (oldVersion < 8) {
+            runCatching { createIndices(db) }
+            runCatching { createCardSearch(db) }
+        }
+    }
+}
+
+/** Indexes for the columns the app filters and sorts by (cards, items, collections, messages). */
+private fun createIndices(db: SQLiteDatabase) {
+    listOf(
+        "CREATE INDEX IF NOT EXISTS idx_cards_deleted_created ON cards(deleted_at, created DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_cards_deleted_type_created ON cards(deleted_at, type, created DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_cards_status ON cards(status)",
+        "CREATE INDEX IF NOT EXISTS idx_items_card ON items(card_id)",
+        "CREATE INDEX IF NOT EXISTS idx_items_suggested_done ON items(suggested, done)",
+        "CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind)",
+        "CREATE INDEX IF NOT EXISTS idx_card_collections_collection ON card_collections(collection_id)",
+        "CREATE INDEX IF NOT EXISTS idx_messages_status_timestamp ON messages(status, timestamp DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_messages_pending_sender ON messages(status, package_name, sender)",
+    ).forEach { db.execSQL(it) }
+}
+
+/**
+ * FTS5 index over the text of every capture, with triggers that mirror inserts, updates and
+ * deletes. Existing rows are backfilled once, when the index is first created.
+ */
+private fun createCardSearch(db: SQLiteDatabase) {
+    db.execSQL(
+        """CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5(
+            title, note, summary, transcript, tags, topics, actions, key_moments, details)"""
+    )
+    db.execSQL(
+        """CREATE TRIGGER IF NOT EXISTS cards_fts_ai AFTER INSERT ON cards BEGIN
+            INSERT INTO cards_fts(rowid, title, note, summary, transcript, tags, topics, actions, key_moments, details)
+            VALUES (new.id, new.title, new.note, new.summary, new.transcript, new.tags, new.topics, new.actions, new.key_moments, new.details);
+        END"""
+    )
+    db.execSQL(
+        """CREATE TRIGGER IF NOT EXISTS cards_fts_ad AFTER DELETE ON cards BEGIN
+            DELETE FROM cards_fts WHERE rowid = old.id;
+        END"""
+    )
+    db.execSQL(
+        """CREATE TRIGGER IF NOT EXISTS cards_fts_au AFTER UPDATE ON cards BEGIN
+            DELETE FROM cards_fts WHERE rowid = old.id;
+            INSERT INTO cards_fts(rowid, title, note, summary, transcript, tags, topics, actions, key_moments, details)
+            VALUES (new.id, new.title, new.note, new.summary, new.transcript, new.tags, new.topics, new.actions, new.key_moments, new.details);
+        END"""
+    )
+    val empty = db.rawQuery("SELECT COUNT(*) FROM cards_fts", null).use { it.moveToFirst() && it.getLong(0) == 0L }
+    if (empty) {
+        db.execSQL(
+            """INSERT INTO cards_fts(rowid, title, note, summary, transcript, tags, topics, actions, key_moments, details)
+               SELECT id, title, note, summary, transcript, tags, topics, actions, key_moments, details FROM cards"""
+        )
     }
 }
 
@@ -113,11 +175,24 @@ class Repo(private val ctx: Context) {
         try { return block() } finally { l.unlock() }
     }
 
-    /** Bumped on every change so screens reload. */
+    /** Tables a screen can watch independently, so unrelated writes don't force a reload. */
+    enum class Table { CARDS, ITEMS, MESSAGES, COLLECTIONS }
+
+    /** Bumped on every change, for screens that read several tables at once. */
     val changes = MutableStateFlow(0)
-    private fun bump() {
-        synchronized(changes) { changes.value = changes.value + 1 }
+    private val tableChanges = Table.entries.associateWith { MutableStateFlow(0) }
+
+    /** The change counter of one table (cards, items, messages or collections). */
+    fun changesFor(table: Table): StateFlow<Int> = tableChanges.getValue(table)
+
+    private fun bump(vararg tables: Table) {
+        synchronized(changes) {
+            changes.value = changes.value + 1
+            tables.forEach { tableChanges.getValue(it).value = tableChanges.getValue(it).value + 1 }
+        }
     }
+
+    private fun bumpAll() = bump(*Table.entries.toTypedArray())
 
     fun capturesDir(): File = File(ctx.filesDir, "captures").apply { mkdirs() }
     fun newFile(ext: String): File =
@@ -153,7 +228,7 @@ class Repo(private val ctx: Context) {
             put("audio_ms", audioMs)
         }
         val id = writeDb { db.insert("cards", null, v) }
-        bump()
+        bump(Table.CARDS)
         return id
     }
 
@@ -189,9 +264,30 @@ class Repo(private val ctx: Context) {
                 .use { c -> buildList { while (c.moveToNext()) add(c.toCard()) } }
         }
 
+    /**
+     * Ids of the captures whose text matches every word of [query], newest first. Uses the FTS5
+     * index (see [createCardSearch]), so it reads only the matches instead of the whole table.
+     * Returns an empty list when the query is blank or the index is unavailable.
+     */
+    fun searchCardIds(query: String, limit: Int = 200): List<Long> {
+        val words = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        val match = words.joinToString(" AND ") { "\"" + it.replace("\"", "\"\"") + "\"*" }
+        return runCatching {
+            readDb {
+                db.rawQuery(
+                    """SELECT c.id FROM cards c JOIN cards_fts ON cards_fts.rowid = c.id
+                       WHERE cards_fts MATCH ? AND c.deleted_at IS NULL
+                       ORDER BY c.created DESC LIMIT ?""",
+                    arrayOf(match, limit.toString())
+                ).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     fun update(id: Long, v: ContentValues) {
         writeDb { db.update("cards", v, "id=?", arrayOf(id.toString())) }
-        bump()
+        bump(Table.CARDS)
     }
 
     fun setStatus(id: Long, status: String, error: String? = null) =
@@ -215,14 +311,14 @@ class Repo(private val ctx: Context) {
     /** Drops every search index (after the search model changes) so they are rebuilt. */
     fun clearEmbeddings() {
         writeDb { db.execSQL("UPDATE cards SET embedding = NULL") }
-        bump()
+        bump(Table.CARDS)
     }
 
     fun moveToTrash(id: Long) {
         deleteCalendarEventsForCard(id)
         update(id, ContentValues().apply { put("deleted_at", System.currentTimeMillis()) })
         writeDb { db.delete("items", "card_id=?", arrayOf(id.toString())) }
-        bump()
+        bump(Table.ITEMS)
     }
 
     fun restore(id: Long) = update(id, ContentValues().apply { putNull("deleted_at") })
@@ -239,7 +335,7 @@ class Repo(private val ctx: Context) {
             db.delete("card_collections", "card_id=?", arrayOf(id.toString()))
             db.delete("items", "card_id=?", arrayOf(id.toString()))
         }
-        bump()
+        bump(Table.CARDS, Table.ITEMS, Table.COLLECTIONS)
     }
 
     fun purgeTrash() {
@@ -290,7 +386,7 @@ class Repo(private val ctx: Context) {
                 put("name", clean); put("created", System.currentTimeMillis())
             })
         }
-        if (id >= 0) bump()
+        if (id >= 0) bump(Table.COLLECTIONS)
         return id
     }
 
@@ -306,7 +402,7 @@ class Repo(private val ctx: Context) {
                 true
             }
         }
-        if (renamed) bump()
+        if (renamed) bump(Table.COLLECTIONS)
         return renamed
     }
 
@@ -315,7 +411,7 @@ class Repo(private val ctx: Context) {
             db.delete("collections", "id=?", arrayOf(id.toString()))
             db.delete("card_collections", "collection_id=?", arrayOf(id.toString()))
         }
-        bump()
+        bump(Table.COLLECTIONS)
     }
 
     fun addToCollection(cardId: Long, collectionId: Long) {
@@ -324,14 +420,14 @@ class Repo(private val ctx: Context) {
                 put("card_id", cardId); put("collection_id", collectionId)
             }, SQLiteDatabase.CONFLICT_IGNORE)
         }
-        bump()
+        bump(Table.COLLECTIONS)
     }
 
     fun removeFromCollection(cardId: Long, collectionId: Long) {
         writeDb {
             db.delete("card_collections", "card_id=? AND collection_id=?", arrayOf(cardId.toString(), collectionId.toString()))
         }
-        bump()
+        bump(Table.COLLECTIONS)
     }
 
     fun collectionCards(collectionId: Long): List<Card> = readDb {
@@ -375,7 +471,7 @@ class Repo(private val ctx: Context) {
                 }
             }
         }
-        bump()
+        bump(Table.ITEMS)
         return id
     }
 
@@ -387,12 +483,12 @@ class Repo(private val ctx: Context) {
                 if (deleteSourceOnComplete != null) put("delete_source_on_complete", if (deleteSourceOnComplete) 1 else 0)
             }, "id=?", arrayOf(id.toString()))
         }
-        bump()
+        bump(Table.ITEMS)
         item(id)?.let { current ->
             if (current.kind == "event" && current.calendarEventId == null && CalendarSync.shouldSync(ctx)) {
                 CalendarSync.insertEvent(ctx, current)?.let { eventId ->
                     writeDb { db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString())) }
-                    bump()
+                    bump(Table.ITEMS)
                 }
             }
         }
@@ -401,7 +497,7 @@ class Repo(private val ctx: Context) {
 
     fun setCalendarEventId(id: Long, eventId: Long?) {
         writeDb { db.update("items", ContentValues().apply { put("calendar_event_id", eventId) }, "id=?", arrayOf(id.toString())) }
-        bump()
+        bump(Table.ITEMS)
     }
 
     /**
@@ -448,7 +544,7 @@ class Repo(private val ctx: Context) {
                 put("calendar_event_id", eventId)
             }, "id=?", arrayOf(item.id.toString()))
         }
-        bump()
+        bump(Table.ITEMS)
     }
 
     fun deleteItem(id: Long) {
@@ -456,7 +552,7 @@ class Repo(private val ctx: Context) {
             if (current.calendarEventId != null) CalendarSync.deleteEvent(ctx, current.calendarEventId)
         }
         writeDb { db.delete("items", "id=?", arrayOf(id.toString())) }
-        bump()
+        bump(Table.ITEMS)
     }
 
     private fun deleteCalendarEventsForCard(cardId: Long) {
@@ -493,7 +589,7 @@ class Repo(private val ctx: Context) {
     fun deleteItemsForCard(cardId: Long) {
         deleteCalendarEventsForCard(cardId)
         writeDb { db.delete("items", "card_id=?", arrayOf(cardId.toString())) }
-        bump()
+        bump(Table.ITEMS)
     }
 
     // ---------- backup ----------
@@ -525,7 +621,7 @@ class Repo(private val ctx: Context) {
                 source.copyTo(target, overwrite = true)
                 db = Db(ctx).writableDatabase
                 backup.delete()
-                bump()
+                bumpAll()
                 true
             } catch (_: Exception) {
                 runCatching {
@@ -542,10 +638,10 @@ class Repo(private val ctx: Context) {
         }
     }
 
-    fun notifyDataChanged() = bump()
+    fun notifyDataChanged() = bumpAll()
 
     /** DAO for the messages table in the same space.db database. */
-    fun messageDao(): MessageDao = MessageDao({ db }, ::bump)
+    fun messageDao(): MessageDao = MessageDao({ db }, { bump(Table.MESSAGES) })
 
     // ---------- helpers ----------
 
