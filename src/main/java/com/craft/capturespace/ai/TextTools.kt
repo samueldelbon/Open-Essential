@@ -93,7 +93,13 @@ object WhenFinder {
         fun toIso(): String = if (time == null) date.toString() else LocalDateTime.of(date, time).toString().take(16)
     }
 
-    private val monthNames = "jan|ene|feb|mar|apr|abr|may|jun|jul|aug|ago|sep|sept|oct|nov|dec|dic"
+    // Nombres y abreviaturas reales de meses (evita falsos positivos como "dice 10", "abre 2", "junta 3")
+    private val monthNames =
+        "january|jan|enero|ene|february|febrero|feb|march|marzo|mar|april|abril|abr|apr|" +
+            "mayo|may|june|junio|jun|july|julio|jul|august|agosto|ago|aug|" +
+            "september|septiembre|setiembre|sept|sep|october|octubre|oct|" +
+            "november|noviembre|nov|december|diciembre|dic|dec"
+
     private val days = listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
     private val shortDays = setOf(
         "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun",
@@ -101,13 +107,29 @@ object WhenFinder {
     )
     private val iso = Regex("""\b(20\d{2})-(\d{1,2})-(\d{1,2})\b""")
     private val dmy = Regex("""\b(\d{1,2})[/.](\d{1,2})[/.](20\d{2})\b""")
-    private val dMon = Regex("""\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+|de\s+)?($monthNames)[a-z]*\.?(?:,?\s+(20\d{2}))?\b""", RegexOption.IGNORE_CASE)
-    private val monD = Regex("""\b($monthNames)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(20\d{2}))?""", RegexOption.IGNORE_CASE)
-    private val rel = Regex("""\b(day after tomorrow|pasado\s+mañana|esta\s+mañana|esta\s+tarde|today|tonight|tomorrow|tmrw|hoy|mañana|esta\s+noche)\b""", RegexOption.IGNORE_CASE)
-    private val weekday = Regex("""\b(?:(next|this|on|coming|próximo|proximo|este|el|la)\s+)?(?:(?:próximo|proximo)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday|lunes|martes|miércoles|miercoles|jueves|viernes|sábado|sabado|domingo|mon|tues?|wed|thurs?|fri|sat|sun|lun|mié|mie|jue|vie|sáb|sab|dom)\b""", RegexOption.IGNORE_CASE)
+    private val dMon = Regex(
+        """\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+|de\s+)?($monthNames)\.?(?:,?\s+(?:de\s+|del\s+)?(20\d{2}))?\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val monD = Regex(
+        """\b($monthNames)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(?:de\s+|del\s+)?(20\d{2}))?""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val rel = Regex(
+        """\b(day after tomorrow|pasado\s+mañana|esta\s+mañana|esta\s+tarde|today|tonight|tomorrow|tmrw|hoy|mañana|esta\s+noche)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val morningContext = Regex("""(?i)(?:^|[\s,.;:])(?:de|por|en|a)\s+la\s+$""")
+    private val weekday = Regex(
+        """\b(?:(next|this|on|coming|próximo|proximo|este|el|la)\s+)?(?:(?:próximo|proximo)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday|lunes|martes|miércoles|miercoles|jueves|viernes|sábado|sabado|domingo|mon|tues?|wed|thurs?|fri|sat|sun|lun|mié|mie|jue|vie|sáb|sab|dom)\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val time12 = Regex("""\b(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?\s?m\.?|p\.?\s?m\.?)(?![a-z])""", RegexOption.IGNORE_CASE)
     private val time24 = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
-    /** "10 de la noche" = 22:00, never 10:00. */
+    private val timeRangeOfDay = Regex(
+        """\b(?:de\s+|desde\s+)?(?:las?\s+)?(\d{1,2})(?::(\d{2}))?\s*(?:a|al|hasta)\s*(?:las?\s+)?(\d{1,2})(?::(\d{2}))?\s*(?:horas?|hrs?|h)?\s*(?:de\s+la\s+|de\s+)(mañana|manana|tarde|noche)\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val timeOfDay = Regex(
         """\b(\d{1,2})(?::(\d{2}))?\s*(?:horas?|hrs?|h)?\s*(?:de\s+la\s+|de\s+)(mañana|manana|tarde|noche)\b""",
         RegexOption.IGNORE_CASE,
@@ -115,17 +137,19 @@ object WhenFinder {
     private val timeA = Regex("""\b(?:a\s+las?\s+)(\d{1,2})(?::(\d{2}))?\b""", RegexOption.IGNORE_CASE)
     private val timeH = Regex("""\b(\d{1,2})(?::(\d{2}))?\s*(?:h|hrs?|horas?)\b""", RegexOption.IGNORE_CASE)
     private val timeRange = Regex(
-        """\b(?:de\s+|desde\s+)?(?:las?\s+)?(\d{1,2})(?::(\d{2}))?\s*(?:a|al|hasta)\s*(?:las?\s+)?(\d{1,2})(?::(\d{2}))?\b""",
+        """\b(?:de\s+|desde\s+)?(?:las?\s+)?(\d{1,2})(?::(\d{2}))?\s*(?:a|al|hasta)\s*(?:las?\s+)?(\d{1,2})(?::(\d{2}))?\b(?!\s*(?:días|dias|semanas|meses|años|anos|minutos|segundos|personas|cosas|veces|euros|dólares|dolares|pesos|kg|km|cm|m|páginas|paginas)\b)""",
         RegexOption.IGNORE_CASE,
     )
     private val noon = Regex("""\b(noon|midday|midnight|mediodía|mediodia|medianoche)\b""", RegexOption.IGNORE_CASE)
 
-    fun find(text: String, now: LocalDateTime, limit: Int = 6): List<Found> = scan(text, now).map { it.first }.distinct().take(limit)
+    fun isMorningMañana(text: String, matchStart: Int): Boolean {
+        val prefix = text.substring(maxOf(0, matchStart - 12), matchStart)
+        return morningContext.containsMatchIn(prefix)
+    }
 
-    /**
-     * The same, with the words each date was read from, for the prompt:
-     * "next Tuesday at 1pm" = Tuesday, 24 November 2026, 13:00.
-     */
+    fun find(text: String, now: LocalDateTime, limit: Int = 6): List<Found> =
+        scan(text, now).map { it.first }.distinct().take(limit)
+
     fun hints(text: String, now: LocalDateTime, limit: Int = 6): String =
         scan(text, now).distinctBy { it.first }.take(limit).joinToString("; ") { (f, phrase) ->
             "\"$phrase\" = " + f.date.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH)) +
@@ -134,64 +158,66 @@ object WhenFinder {
 
     private fun scan(text: String, now: LocalDateTime): List<Pair<Found, String>> {
         val today = now.toLocalDate()
+        val explicitDates = ArrayList<Pair<IntRange, LocalDate>>()
         val dates = ArrayList<Pair<IntRange, LocalDate>>()
-        fun add(r: IntRange, d: LocalDate?) { if (d != null && dates.none { it.first.first <= r.last && r.first <= it.first.last }) dates += r to d }
+        fun add(r: IntRange, d: LocalDate?, explicit: Boolean = false) {
+            if (d != null && dates.none { it.first.first <= r.last && r.first <= it.first.last }) {
+                dates += r to d
+                if (explicit) explicitDates += r to d
+            }
+        }
         fun safe(y: Int, m: Int, d: Int) = try { LocalDate.of(y, m, d) } catch (_: Exception) { null }
         fun mon(s: String) = when (s.lowercase(Locale.ROOT).take(3)) {
-            "jan", "ene" -> 1
-            "feb" -> 2
-            "mar" -> 3
-            "apr", "abr" -> 4
-            "may" -> 5
-            "jun" -> 6
-            "jul" -> 7
-            "aug", "ago" -> 8
-            "sep" -> 9
-            "oct" -> 10
-            "nov" -> 11
-            "dec", "dic" -> 12
+            "jan", "ene" -> 1; "feb" -> 2; "mar" -> 3; "apr", "abr" -> 4
+            "may" -> 5; "jun" -> 6; "jul" -> 7; "aug", "ago" -> 8
+            "sep", "set" -> 9; "oct" -> 10; "nov" -> 11; "dec", "dic" -> 12
             else -> 0
         }
-        fun dayIndex(w: String): Int = when {
-            w == "lunes" || w == "lun" -> 0
-            w == "martes" || w == "mar" -> 1
-            w == "miércoles" || w == "miercoles" || w == "mié" || w == "mie" -> 2
-            w == "jueves" || w == "jue" -> 3
-            w == "viernes" || w == "vie" -> 4
-            w == "sábado" || w == "sabado" || w == "sáb" || w == "sab" -> 5
-            w == "domingo" || w == "dom" -> 6
+        fun dayIndex(w: String): Int = when (w) {
+            "lunes", "lun" -> 0; "martes", "mar" -> 1
+            "miércoles", "miercoles", "mié", "mie" -> 2; "jueves", "jue" -> 3
+            "viernes", "vie" -> 4; "sábado", "sabado", "sáb", "sab" -> 5
+            "domingo", "dom" -> 6
             else -> days.indexOfFirst { it.startsWith(w.take(3)) }
         }
-        // No year written: the next time that day comes round (today counts).
-        fun upcoming(m: Int, d: Int): LocalDate? = safe(today.year, m, d)?.let { if (it < today) safe(today.year + 1, m, d) else it }
+        fun upcoming(m: Int, d: Int): LocalDate? =
+            safe(today.year, m, d)?.let { if (it < today) safe(today.year + 1, m, d) else it }
 
-        iso.findAll(text).forEach { add(it.range, safe(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].toInt())) }
-        dmy.findAll(text).forEach { add(it.range, safe(it.groupValues[3].toInt(), it.groupValues[2].toInt(), it.groupValues[1].toInt())) }
+        iso.findAll(text).forEach {
+            add(it.range, safe(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].toInt()), explicit = true)
+        }
+        dmy.findAll(text).forEach {
+            add(it.range, safe(it.groupValues[3].toInt(), it.groupValues[2].toInt(), it.groupValues[1].toInt()), explicit = true)
+        }
         dMon.findAll(text).forEach { m ->
             val y = m.groupValues[3]; val mo = mon(m.groupValues[2]); val d = m.groupValues[1].toInt()
-            add(m.range, if (y.isNotEmpty()) safe(y.toInt(), mo, d) else upcoming(mo, d))
+            add(m.range, if (y.isNotEmpty()) safe(y.toInt(), mo, d) else upcoming(mo, d), explicit = true)
         }
         monD.findAll(text).forEach { m ->
-            // "martes 5" is a weekday, not the month "mar" followed by a number.
-            if (m.value.lowercase(Locale.ROOT).startsWith("martes")) return@forEach
             val y = m.groupValues[3]; val mo = mon(m.groupValues[1]); val d = m.groupValues[2].toInt()
-            add(m.range, if (y.isNotEmpty()) safe(y.toInt(), mo, d) else upcoming(mo, d))
+            add(m.range, if (y.isNotEmpty()) safe(y.toInt(), mo, d) else upcoming(mo, d), explicit = true)
         }
         rel.findAll(text).forEach { m ->
-            add(m.range, when (m.groupValues[1].lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")) {
-                "today", "tonight", "hoy", "esta mañana", "esta tarde", "esta noche" -> today
-                "day after tomorrow", "pasado mañana" -> today.plusDays(2)
-                else -> today.plusDays(1)
-            })
+            val word = m.groupValues[1].lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+            if (word == "mañana" && isMorningMañana(text, m.range.first)) return@forEach
+            add(
+                m.range,
+                when (word) {
+                    "today", "tonight", "hoy", "esta mañana", "esta tarde", "esta noche" -> today
+                    "day after tomorrow", "pasado mañana" -> today.plusDays(2)
+                    else -> today.plusDays(1)
+                },
+            )
         }
         weekday.findAll(text).forEach { m ->
             val w = m.groupValues[2].lowercase(Locale.ROOT)
-            // Short forms only count with a lead word ("on Sat"), so "sun" or "wed" in a sentence aren't dates.
             if (w in shortDays && m.groupValues[1].isEmpty()) return@forEach
+            // Si el día de la semana precede inmediatamente a una fecha explícita ("viernes 20 de noviembre"), no duplicar
+            if (explicitDates.any { (er, _) -> er.first in (m.range.last + 1)..(m.range.last + 4) }) return@forEach
             val idx = dayIndex(w)
             if (idx < 0) return@forEach
             var ahead = (idx + 1 - today.dayOfWeek.value + 7) % 7
-            if (ahead == 0) ahead = 7 // "Tuesday" said on a Tuesday means next week's
+            if (ahead == 0) ahead = 7
             add(m.range, today.plusDays(ahead.toLong()))
         }
 
@@ -199,6 +225,12 @@ object WhenFinder {
         fun addTime(range: IntRange, time: LocalTime) {
             if (times.none { it.first.first <= range.last && range.first <= it.first.last }) times += range to time
         }
+        fun applyPeriod(rawHour: Int, period: String): Int = when (period.lowercase(Locale.ROOT)) {
+            "noche" -> if (rawHour == 12) 0 else if (rawHour in 1..11) rawHour + 12 else rawHour
+            "tarde" -> if (rawHour in 1..11) rawHour + 12 else rawHour
+            else -> rawHour
+        }
+
         time12.findAll(text).forEach { m ->
             var h = m.groupValues[1].toInt(); val min = m.groupValues[2].ifEmpty { "0" }.toInt()
             if (h !in 1..12 || min > 59) return@forEach
@@ -210,15 +242,21 @@ object WhenFinder {
         time24.findAll(text).forEach { m ->
             addTime(m.range, LocalTime.of(m.groupValues[1].toInt(), m.groupValues[2].toInt()))
         }
+        // "de 2 a 4 de la tarde" -> usa la hora de inicio (14:00) y ocupa todo el rango para que timeOfDay no robe las 16:00
+        timeRangeOfDay.findAll(text).forEach { m ->
+            val h1 = m.groupValues[1].toInt(); val min1 = m.groupValues[2].ifEmpty { "0" }.toInt()
+            val h2 = m.groupValues[3].toInt(); val min2 = m.groupValues[4].ifEmpty { "0" }.toInt()
+            if (h1 !in 1..12 || h2 !in 1..12 || min1 > 59 || min2 > 59) return@forEach
+            val period = m.groupValues[5]
+            var startH = applyPeriod(h1, period)
+            // Caso "de 10 a 2 de la tarde": si el inicio parece de mañana (10 > 2), mantener 10:00
+            if (period.equals("tarde", true) && h1 > h2 && h1 in 7..11) startH = h1
+            addTime(m.range, LocalTime.of(startH, min1))
+        }
         timeOfDay.findAll(text).forEach { m ->
-            var h = m.groupValues[1].toInt()
-            val min = m.groupValues[2].ifEmpty { "0" }.toInt()
+            val h = m.groupValues[1].toInt(); val min = m.groupValues[2].ifEmpty { "0" }.toInt()
             if (h !in 1..12 || min > 59) return@forEach
-            when (m.groupValues[3].lowercase(Locale.ROOT)) {
-                "noche" -> h = if (h == 12) 0 else h + 12
-                "tarde" -> if (h in 1..11) h += 12
-            }
-            addTime(m.range, LocalTime.of(h, min))
+            addTime(m.range, LocalTime.of(applyPeriod(h, m.groupValues[3]), min))
         }
         timeA.findAll(text).forEach { m ->
             val h = m.groupValues[1].toInt(); val min = m.groupValues[2].ifEmpty { "0" }.toInt()
@@ -230,11 +268,11 @@ object WhenFinder {
             if (h !in 0..23 || min > 59) return@forEach
             addTime(m.range, LocalTime.of(h, min))
         }
-        // A timetable shift ("10 a 18") starts at the first hour; that is the useful due time.
         timeRange.findAll(text).forEach { m ->
-            val h = m.groupValues[1].toInt(); val min = m.groupValues[2].ifEmpty { "0" }.toInt()
-            if (h !in 0..23 || min > 59) return@forEach
-            addTime(m.range, LocalTime.of(h, min))
+            val h1 = m.groupValues[1].toInt(); val min1 = m.groupValues[2].ifEmpty { "0" }.toInt()
+            val h2 = m.groupValues[3].toInt(); val min2 = m.groupValues[4].ifEmpty { "0" }.toInt()
+            if (h1 !in 0..23 || h2 !in 0..23 || min1 > 59 || min2 > 59) return@forEach
+            addTime(m.range, LocalTime.of(h1, min1))
         }
         noon.findAll(text).forEach { m ->
             val word = m.value.lowercase(Locale.ROOT)
@@ -242,16 +280,18 @@ object WhenFinder {
         }
 
         dates.sortBy { it.first.first }
-        return dates.map { (r, d) ->
-            // The time written closest to the date (within about a sentence) belongs to it.
-            val near = times.map { it to minOf(Math.abs(it.first.first - r.last), Math.abs(r.first - it.first.last)) }
-                .filter { it.second <= 80 }.minByOrNull { it.second }?.first
+        return dates.mapIndexed { idx, (r, d) ->
+            val prevEnd = dates.getOrNull(idx - 1)?.first?.last ?: -1
+            val nextStart = dates.getOrNull(idx + 1)?.first?.first ?: Int.MAX_VALUE
+            val near = times.filter { (tr, _) -> tr.first > prevEnd && tr.last < nextStart }
+                .map { it to minOf(kotlin.math.abs(it.first.first - r.last), kotlin.math.abs(r.first - it.first.last)) }
+                .filter { it.second <= 80 }
+                .minByOrNull { it.second }?.first
             val span = if (near == null) r else minOf(r.first, near.first.first)..maxOf(r.last, near.first.last)
             Found(d, near?.second) to text.substring(span.first, span.last + 1).replace(Regex("\\s+"), " ")
         }
     }
 }
-
 /** Finds explicit dates in text with code (not the model), shown as yyyy-MM-dd. */
 object DateFinder {
     private val iso = Regex("""\b(20\d{2})-(\d{1,2})-(\d{1,2})\b""")

@@ -459,20 +459,18 @@ object Pipeline {
         return LocalAi.transcribeAudio(ctx, path, whisperLanguage())
     }
 
+    private val THINK_RX = Regex("""(?is)<(?:think|thought)>[\s\S]*?(?:</(?:think|thought)>|$)""")
+
     /** The model's reply as a JSON object with meaningful notes, or null. */
     internal fun parseNotes(text: String): JSONObject? {
-        // Cloud models sometimes wrap the object in markdown fences (```json ... ```) and add a
-        // sentence before or after it: drop every fence, then keep from the first { onwards.
-        val t = text.replace(Regex("(?is)```(?:json)?"), "")
+        val t = text
+            .replace(THINK_RX, "")
+            .replace(Regex("(?is)```(?:json)?"), "")
         val start = t.indexOf('{')
         if (start < 0) return null
         val candidate = t.substring(start)
-        // A complete object: keep only through its last closing brace.
         val end = candidate.lastIndexOf('}')
-        if (end > start) parseNotesObject(candidate.substring(0, end + 1))?.let { return it }
-        // A cloud reply can be cut off by the token limit ("...","summary":"text without the
-        // closing quote or brace"). Repair it before parsing so the raw JSON never becomes the
-        // title or summary.
+        if (end > 0) parseNotesObject(candidate.substring(0, end + 1))?.let { return it }
         val repaired = repairTruncatedJson(candidate) ?: return null
         return parseNotesObject(repaired)
     }
@@ -489,14 +487,18 @@ object Pipeline {
      * title (or copied wholesale into the summary).
      */
     private fun salvageNotes(raw: String): JSONObject {
-        val text = raw.replace(Regex("(?is)```(?:json)?"), "").trim()
+        val text = raw
+            .replace(THINK_RX, "")
+            .replace(Regex("(?is)```(?:json)?"), "")
+            .trim()
         fun field(key: String): String {
             val m = Regex("""\"$key\"\s*:\s*\"((?:\\.|[^\"\\])*)""").find(text) ?: return ""
-            val value = m.groupValues[1]
+            val value = m.groupValues[1].replace(Regex("""\\u[0-9a-fA-F]{0,3}$"""), "")
             return try {
                 JSONObject("""{"v":"$value"}""").optString("v")
             } catch (_: Exception) {
-                value
+                value.replace("\\n", "\n").replace("\\r", "").replace("\\t", " ")
+                    .replace("\\\"", "\"").replace("\\\\", "\\")
             }
         }
         val looksJson = text.startsWith("{")
@@ -526,11 +528,22 @@ object Pipeline {
     internal fun repairTruncatedJson(input: String): String? {
         val start = input.indexOf('{')
         if (start < 0) return null
-        var attempt = closeOpenJson(input.substring(start).trim())
-        repeat(8) {
+        var cursor = input.substring(start).trim()
+        var attempt = closeOpenJson(cursor)
+        repeat(10) {
             if (isJsonObject(attempt)) return attempt
-            val comma = lastCommaOutsideString(attempt) ?: return null
-            attempt = closeOpenJson(attempt.substring(0, comma))
+            // Si falló justo tras abrir un objeto dentro de un array ("tasks":[{"tit"), quita solo ese último '{'
+            val openObjInArr = Regex("""(?s),\s*\{[^}\[\]]*$""").find(cursor)
+            val firstObjInArr = Regex("""(?s)\[\s*\{[^}\[\]]*$""").find(cursor)
+            cursor = when {
+                openObjInArr != null -> cursor.substring(0, openObjInArr.range.first)
+                firstObjInArr != null -> cursor.substring(0, firstObjInArr.range.first + 1)
+                else -> {
+                    val comma = lastCommaOutsideString(attempt) ?: return null
+                    attempt.substring(0, comma)
+                }
+            }
+            attempt = closeOpenJson(cursor)
         }
         return attempt.takeIf { isJsonObject(it) }
     }
@@ -559,8 +572,20 @@ object Pipeline {
         }
         val sb = StringBuilder(raw)
         if (inString) {
-            if (escaped) sb.append('\\')
+            // Cortado en \u00... -> eliminar el escape Unicode incompleto
+            val m = Regex("""\\u[0-9a-fA-F]{0,3}$""").find(sb)
+            if (m != null) {
+                sb.setLength(m.range.first)
+            } else if (escaped) {
+                sb.setLength(sb.length - 1) // quitar '\' suelta al final
+            }
             sb.append('"')
+        } else {
+            // Cortado en literal parcial (:tr, :fal, :nul) -> dejar null o quitar la clave parcial en el loop
+            val partialLit = Regex(""":\s*(?:t|tr|tru|f|fa|fal|fals|n|nu|nul)$""").find(sb)
+            if (partialLit != null) {
+                sb.replace(partialLit.range.first + 1, sb.length, "null")
+            }
         }
         while (sb.isNotEmpty() && sb.last().isWhitespace()) sb.deleteCharAt(sb.lastIndex)
         while (sb.isNotEmpty() && sb.last() == ',') sb.deleteCharAt(sb.lastIndex)
@@ -663,9 +688,20 @@ object Pipeline {
         }
         details.removeAll { d -> known.any { it.label.equals(d.label, true) } || d.label.equals("Language", true) || d.label.equals("Idioma", true) }
         details.addAll(0, known)
-        // Short and to the point: long values are cut at a word, and at most 10 rows are kept.
-        details.replaceAll { d -> if (d.value.length <= 90) d else d.copy(value = d.value.take(90).substringBeforeLast(' ').trimEnd(',', ';') + "…") }
-        while (details.size > 10) details.removeAt(details.lastIndex)
+        // Domains never carry spaces ("github. com" → "github.com"), and one URL is one row.
+        details.replaceAll { d -> d.copy(value = Meta.fixDomainSpaces(d.value)) }
+        // No truncar valores que son URLs para no romper el enlace clickable en DetailScreen
+        details.replaceAll { d ->
+            if (d.value.length <= 90 || Meta.urlOf(d.label, d.value) != null) d
+            else {
+                val cut = d.value.take(90)
+                val space = cut.lastIndexOf(' ')
+                val clean = if (space >= 30) cut.substring(0, space) else cut
+                d.copy(value = clean.trimEnd(',', ';') + "…")
+            }
+        }
+        val uniqueDetails = Meta.dedupeDetails(details).toMutableList()
+        while (uniqueDetails.size > 10) uniqueDetails.removeAt(uniqueDetails.lastIndex)
         val actions = NotesCleaner.lines(o.arrayOf("action_items", "actionItems").strings())
         val v = ContentValues().apply {
             // A title the person typed is theirs: a later analysis never replaces it.
@@ -692,7 +728,7 @@ object Pipeline {
                 ?.takeIf { it.length >= 3 }?.let { if (it.length <= 240) it else it.take(240).substringBeforeLast(' ') + "…" }
             put("summary", postText ?: if (narrates && link?.ok == true) (link.description?.take(240) ?: link.title ?: said) else said)
             put("tags", Json.strings(NotesCleaner.lines(o.arrayOf("tags").strings(), dropFiller = false).take(6)))
-            put("details", Json.details(details))
+            put("details", Json.details(uniqueDetails))
             put("actions", Json.strings(actions))
             if (card.type == TYPE_VOICE) {
                 put("transcript", o.optString("transcript").trim())
@@ -731,12 +767,7 @@ object Pipeline {
         val shouldAutoCreate = { modelFlag: Boolean, title: String ->
             if (!autoCreateEnabled) false
             else if (sourceText.isBlank()) modelFlag
-            else {
-                // Trust the model flag only when the person's own words carry an explicit command,
-                // and also catch commands the cloud model missed ("agéndalo", "guardo un evento").
-                TaskFinder.isExplicitFor(sourceText, title) ||
-                    (modelFlag && TaskFinder.hasExplicitCommand(sourceText))
-            }
+            else TaskFinder.isExplicitFor(sourceText, title)
         }
         val addPlanItem = { kind: String, title: String, start: Long?, end: Long?, allDay: Boolean, location: String, auto: Boolean ->
             val id = repo.addItem(
@@ -900,7 +931,7 @@ object Pipeline {
         return words.any { s.startsWith("$it ") }
     }
 
-    fun search(query: String): SearchResult {
+    fun search(query: String, allowAnswer: Boolean = true): SearchResult {
         val app = App.instance
         val repo = app.repo
         val q = query.trim()
@@ -911,17 +942,38 @@ object Pipeline {
         val colNames = repo.collections().associate { it.id to it.name }
         val hits = HashMap<Long, TextSearch.Hit>()
         val note: String? = null
-        val scored = cards.mapNotNull { c ->
-            val h = TextSearch.match(q, searchFields(c, repo.cardCollectionIds(c.id).mapNotNull { colNames[it] })) ?: return@mapNotNull null
-            hits[c.id] = h
-            c to h.score
-        }.sortedWith(compareByDescending<Pair<Card, Int>> { it.second }.thenByDescending { it.first.created })
-            .map { it.first }
-            .take(40)
+        // "#tag" (or a bare "#") filters directly by the capture's own tags, case/accent-insensitively.
+        val tokens = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tagTerms = tokens.filter { it.startsWith("#") && it.length > 1 }
+            .map { TextSearch.normalise(it.drop(1)) }.filter { it.isNotEmpty() }
+        val anyTag = tokens.any { it == "#" }
+        val textQuery = tokens.filterNot { it.startsWith("#") }.joinToString(" ").trim()
+        val tagFilter = tagTerms.isNotEmpty() || (anyTag && textQuery.isEmpty())
+        val scored = if (tagFilter) {
+            cards.mapNotNull { c ->
+                val tagsNorm = c.tags.map { TextSearch.normalise(it) }.filter { it.isNotEmpty() }
+                val tagsOk = if (tagTerms.isEmpty()) tagsNorm.isNotEmpty() else tagTerms.all { term ->
+                    tagsNorm.any { it == term || it.startsWith(term) }
+                }
+                if (!tagsOk) return@mapNotNull null
+                if (textQuery.isNotEmpty() &&
+                    TextSearch.match(textQuery, searchFields(c, repo.cardCollectionIds(c.id).mapNotNull { colNames[it] })) == null
+                ) return@mapNotNull null
+                c to c.created
+            }.sortedByDescending { it.second }.map { it.first }.take(40)
+        } else {
+            cards.mapNotNull { c ->
+                val h = TextSearch.match(q, searchFields(c, repo.cardCollectionIds(c.id).mapNotNull { colNames[it] })) ?: return@mapNotNull null
+                hits[c.id] = h
+                c to h.score
+            }.sortedWith(compareByDescending<Pair<Card, Int>> { it.second }.thenByDescending { it.first.created })
+                .map { it.first }
+                .take(40)
+        }
 
         var answer: String? = null
         var shownNote = note
-        if ((LocalAi.ready || CloudAi.configured) && isQuestion(q) && scored.isNotEmpty()) {
+        if (allowAnswer && (LocalAi.ready || CloudAi.configured) && isQuestion(q) && scored.isNotEmpty()) {
             answer = try {
                 ask(q, scored.take(6))
             } catch (e: AiException) {
@@ -943,7 +995,12 @@ object Pipeline {
         TextSearch.Field("Details", c.details.joinToString("\n") { "${it.label}: ${it.value}" }, 30),
         TextSearch.Field("Key points", (c.topics + c.keyMoments).joinToString("\n"), 25),
         TextSearch.Field("Action items", c.actions.joinToString("\n"), 25),
-        TextSearch.Field("Link", listOfNotNull(c.sourceApp).joinToString(" "), 20),
+        TextSearch.Field(
+            "Link",
+            listOfNotNull(Meta.link(c.meta)?.let { l -> listOfNotNull(l.url, l.finalUrl, l.title, l.description, l.host).joinToString(" ") }).joinToString(" ") +
+                " " + listOfNotNull(c.sourceApp).joinToString(" "),
+            20,
+        ),
         TextSearch.Field("Collection", collections.joinToString(", "), 20),
     )
 
@@ -1150,16 +1207,16 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
      * Pictures without their own text can't be checked this way, so the model's dates stay.
      */
     internal class DateCheck(
-        private val found: List<WhenFinder.Found>?, private val zone: ZoneId, private val pictureOnly: Boolean,
+        private val found: List<WhenFinder.Found>?,
+        private val zone: ZoneId,
+        private val pictureOnly: Boolean,
         private val captureDay: LocalDate? = null,
+        private val hasTimeInText: Boolean = false,
     ) {
         private fun ms(f: WhenFinder.Found) = parseWhen(f.toIso(), zone)
 
         private fun check(model: String, fillWhenEmpty: Boolean): Pair<Long, Boolean>? {
             val m = parseWhen(model, zone)
-            // A picture with no text of its own: the model's date can't be checked. A date on the
-            // capture's own day is dropped: on the phone that was the model filling the gap
-            // ("Save screenshot · Today 12:00 pm"), not a date in the picture.
             if (found == null) return m?.takeIf { v ->
                 captureDay == null || java.time.Instant.ofEpochMilli(v.first).atZone(zone).toLocalDate() != captureDay
             }
@@ -1167,8 +1224,9 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
             val match = found.firstOrNull { it.date == modelDate }
             return when {
                 match != null -> if (m != null && m.second && match.time != null) ms(match) else m
-                // A picture's own words may carry a date the note doesn't: keep the model's then.
                 pictureOnly && m != null -> m
+                // Si el texto tiene una hora explícita sin fecha ("pon una alarma a las 10") y el modelo dio fecha+hora, conservarla
+                found.isEmpty() && hasTimeInText && m != null && !m.second -> m
                 found.size == 1 && (m != null || fillWhenEmpty) -> ms(found[0])
                 else -> null
             }
@@ -1182,21 +1240,29 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
                 val text = (card.note + "\n" + transcript).trim()
                 val now = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(card.created), zone)
                 return when {
-                    card.type == TYPE_IMAGE && text.isEmpty() -> DateCheck(null, zone, true, now.toLocalDate())
-                    else -> DateCheck(WhenFinder.find(text, now), zone, card.type == TYPE_IMAGE)
+                    card.type == TYPE_IMAGE && text.isEmpty() -> DateCheck(null, zone, true, now.toLocalDate(), false)
+                    else -> DateCheck(WhenFinder.find(text, now), zone, card.type == TYPE_IMAGE, null, TaskFinder.hasTime(text))
                 }
             }
         }
     }
 
-    /** Parses "2026-11-20T14:30" or "2026-11-20"; second = all-day. */
+    /** Parses "2026-11-20T14:30", "2026-11-20 14:30", "2026-11-20T9:30" or "2026-11-20"; second = all-day. */
     fun parseWhen(s: String?, zone: ZoneId): Pair<Long, Boolean>? {
         val t = s?.trim().orEmpty()
         if (t.isEmpty()) return null
         return try {
-            if (t.length <= 10) LocalDate.parse(t).atStartOfDay(zone).toInstant().toEpochMilli() to true
-            else LocalDateTime.parse(t.take(16)).atZone(zone).toInstant().toEpochMilli() to false
-        } catch (e: Exception) {
+            if (t.length <= 10) {
+                LocalDate.parse(t).atStartOfDay(zone).toInstant().toEpochMilli() to true
+            } else {
+                // Normaliza espacio entre fecha y hora y hora de 1 dígito ("2026-12-19 9:30" -> "2026-12-19T09:30")
+                val norm = Regex("""^(\d{4}-\d{2}-\d{2})[T ](\d{1,2}):(\d{2})""")
+                    .find(t)
+                    ?.let { m -> "${m.groupValues[1]}T${m.groupValues[2].padStart(2, '0')}:${m.groupValues[3]}" }
+                    ?: t.take(16)
+                LocalDateTime.parse(norm).atZone(zone).toInstant().toEpochMilli() to false
+            }
+        } catch (_: Exception) {
             null
         }
     }

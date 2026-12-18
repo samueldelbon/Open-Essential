@@ -505,18 +505,21 @@ object CloudAi {
         e.message?.replace(Regex("\\s+"), " ")?.trim()?.take(60)?.takeIf { it.isNotBlank() }
             ?: e.javaClass.simpleName
 
+    private val THINK_BLOCK = Regex("""(?is)<(?:think|thought)>[\s\S]*?(?:</(?:think|thought)>|$)""")
+
     /** Extracts `choices[0].message.content` from an OpenAI-compatible reply. */
     private fun parseReply(json: String): String? = try {
         val content = JSONObject(json).optJSONArray("choices")
             ?.optJSONObject(0)?.optJSONObject("message")?.opt("content")
-        when (content) {
-            is String -> content.takeIf { it.isNotBlank() }
+        val raw = when (content) {
+            is String -> content
             is JSONArray -> (0 until content.length()).mapNotNull { i ->
                 content.optJSONObject(i)?.optString("text")?.takeIf { it.isNotBlank() }
-            }.joinToString("\n").takeIf { it.isNotBlank() }
+            }.joinToString("\n")
             else -> null
         }
-    } catch (e: Exception) {
+        raw?.replace(THINK_BLOCK, "")?.trim()?.takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
         null
     }
 
