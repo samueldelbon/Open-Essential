@@ -33,14 +33,11 @@ class MechanicsSheetTest {
     @Test fun limitsMatchSheet() {
         assertEquals(num("trash_days"), TRASH_DAYS.toDouble(), 0.0)
         assertEquals(num("min_audio_ms"), Limits.MIN_AUDIO_MS.toDouble(), 0.0)
-        assertEquals(num("max_audio_bytes"), Limits.MAX_AUDIO_BYTES.toDouble(), 0.0)
         assertEquals(num("image_max_px"), Limits.IMAGE_MAX_PX.toDouble(), 0.0)
         assertEquals(num("related_min_similarity"), Limits.RELATED_MIN.toDouble(), 1e-6)
         assertEquals(num("suggest_add_min_similarity"), Limits.SUGGEST_ADD_MIN.toDouble(), 1e-6)
         assertEquals(num("suggest_create_min_similarity"), Limits.SUGGEST_CREATE_MIN.toDouble(), 1e-6)
         assertEquals(num("suggest_create_min_count"), Limits.SUGGEST_CREATE_COUNT.toDouble(), 0.0)
-        assertEquals(num("search_min_similarity"), Limits.SEARCH_MIN.toDouble(), 1e-6)
-        assertEquals(num("smart_collection_min_similarity"), Limits.SMART_COLLECTION_MIN.toDouble(), 1e-6)
         assertEquals(num("key_moment_window_ms"), Limits.KEY_MOMENT_WINDOW_MS.toDouble(), 0.0)
     }
 

@@ -17,7 +17,6 @@ import com.craft.capturespace.data.Notices
 import com.craft.capturespace.data.Notifications
 import com.craft.capturespace.data.Reminders
 import com.craft.capturespace.data.Status
-import com.craft.capturespace.data.Suggestion
 import com.craft.capturespace.data.TYPE_IMAGE
 import com.craft.capturespace.data.TYPE_NOTE
 import com.craft.capturespace.data.TYPE_VOICE
@@ -39,14 +38,11 @@ import java.util.Locale
 /** Values the pipeline works with; see MECHANICS.md for where each comes from. */
 object Limits {
     const val MIN_AUDIO_MS = 2_000L          // "Audio is too short to generate summary"
-    const val MAX_AUDIO_BYTES = 18L * 1024 * 1024 // inline request limit of the AI service
     const val IMAGE_MAX_PX = 1600
     const val RELATED_MIN = 0.62f
     const val SUGGEST_ADD_MIN = 0.72f
     const val SUGGEST_CREATE_MIN = 0.72f
     const val SUGGEST_CREATE_COUNT = 2
-    const val SEARCH_MIN = 0.50f
-    const val SMART_COLLECTION_MIN = 0.55f
     /** Length of a key moment after its mark (original: Flip2RecordEngine.getTranscriptsAtKeyTimestamps). */
     const val KEY_MOMENT_WINDOW_MS = 30_000L
 }
@@ -888,26 +884,6 @@ object Pipeline {
         if (modelTitles.any { it.isNotBlank() }) return emptyList()
         val text = (listOf(summary) + keyPoints).filter { it.isNotBlank() }.joinToString("\n")
         return if (text.isBlank()) emptyList() else TaskFinder.find(text, now)
-    }
-
-    private fun suggest(cardId: Long, emb: FloatArray, hint: String): Suggestion? {
-        val repo = App.instance.repo
-        if (repo.cardCollectionIds(cardId).isNotEmpty()) return null
-        val all = repo.embeddings().toMap()
-        var best: Pair<Long, Float>? = null
-        var bestName = ""
-        for (col in repo.collections()) {
-            val vecs = repo.collectionCards(col.id).mapNotNull { all[it.id] }
-            val c = Similarity.centroid(vecs) ?: continue
-            val s = Similarity.cosine(emb, c)
-            if (best == null || s > best.second) { best = col.id to s; bestName = col.name }
-        }
-        if (best != null && best.second >= Limits.SUGGEST_ADD_MIN) return Suggestion("add", best.first, bestName)
-        if (hint.isNotEmpty() && repo.collections().none { it.name.equals(hint, true) }) {
-            val similar = all.count { (id, v) -> id != cardId && Similarity.cosine(emb, v) >= Limits.SUGGEST_CREATE_MIN }
-            if (similar >= Limits.SUGGEST_CREATE_COUNT) return Suggestion("create", 0, hint)
-        }
-        return null
     }
 
     // ---------- related captures, search, questions ----------

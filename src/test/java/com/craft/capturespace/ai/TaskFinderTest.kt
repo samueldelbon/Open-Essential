@@ -1,6 +1,7 @@
 package com.craft.capturespace.ai
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -75,5 +76,48 @@ class TaskFinderTest {
         val f = WhenFinder.find("el próximo lunes a las 10", now)[0]
         assertEquals(LocalDate.of(2026, 12, 14), f.date)
         assertEquals(java.time.LocalTime.of(10, 0), f.time)
+    }
+
+    @Test fun explicitReminderWithOnlyATimeUsesTodayOrTomorrow() {
+        val today = TaskFinder.find("recuérdame llamar al banco a las 10", now)
+        assertEquals(1, today.size)
+        assertEquals("Llamar al banco a las 10", today[0].title)
+        assertEquals("2026-12-12T10:00", today[0].due)
+        assertTrue(today[0].autoCreate)
+
+        val tomorrow = TaskFinder.find("recuérdame llamar al banco a las 10", now.withHour(11))
+        assertEquals(1, tomorrow.size)
+        assertEquals("2026-12-13T10:00", tomorrow[0].due)
+        assertTrue(tomorrow[0].autoCreate)
+    }
+
+    @Test fun alarmWithOnlyATimeBecomesAPendingTask() {
+        val tasks = TaskFinder.find("alarma a las 7", now)
+        assertEquals(1, tasks.size)
+        assertEquals("Alarma a las 7", tasks[0].title)
+        assertEquals("2026-12-13T07:00", tasks[0].due)
+        assertFalse(tasks[0].autoCreate)
+    }
+
+    @Test fun bareTimeOrDateAndTimeWithoutActionDoesNotBecomeTask() {
+        assertTrue(TaskFinder.find("a las 10", now).isEmpty())
+        assertTrue(TaskFinder.find("el lunes a las 10", now).isEmpty())
+    }
+
+    @Test fun explicitReminderCommandIsCleanedAndScheduled() {
+        val tasks = TaskFinder.find("crea un recordatorio para llamar al médico mañana a las 9", now)
+        assertEquals(1, tasks.size)
+        assertEquals("Llamar al médico mañana a las 9", tasks[0].title)
+        assertEquals("2026-12-13T09:00", tasks[0].due)
+        assertTrue(tasks[0].autoCreate)
+        assertEquals("event", tasks[0].kind)
+    }
+
+    @Test fun explicitReminderWithWeekdayAndNoTime() {
+        val tasks = TaskFinder.find("pon un recordatorio para pagar la luz el lunes", now)
+        assertEquals(1, tasks.size)
+        assertEquals("Pagar la luz el lunes", tasks[0].title)
+        assertEquals("2026-12-14", tasks[0].due)
+        assertTrue(tasks[0].autoCreate)
     }
 }

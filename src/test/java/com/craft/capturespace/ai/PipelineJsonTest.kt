@@ -55,4 +55,58 @@ class PipelineJsonTest {
     @Test fun rawTextThatOnlyLooksLikeJsonIsNotAcceptedAsNotes() {
         assertEquals(null, Pipeline.parseNotes("esto no es json"))
     }
+
+    @Test fun completeNestedJsonWithEscapedQuotesParses() {
+        val o = Pipeline.parseNotes(
+            """{"title":"Cita","details":[{"label":"Nota","value":"Dijo \"hola\""}],"tags":["una","dos"]}"""
+        )
+        assertNotNull(o)
+        assertEquals("Cita", o!!.optString("title"))
+        assertEquals(1, o.optJSONArray("details")!!.length())
+        assertEquals("Dijo \"hola\"", o.optJSONArray("details")!!.optJSONObject(0)!!.optString("value"))
+        assertEquals(2, o.optJSONArray("tags")!!.length())
+    }
+
+    @Test fun escapedQuoteInATruncatedStringIsClosed() {
+        val o = Pipeline.parseNotes("""{"title":"Dijo \"hola""")
+        assertNotNull(o)
+        assertEquals("Dijo \"hola", o!!.optString("title"))
+    }
+
+    @Test fun truncatedUnicodeEscapeIsDropped() {
+        val o = Pipeline.parseNotes("""{"title":"Caf\u00""")
+        assertNotNull(o)
+        assertEquals("Caf", o!!.optString("title"))
+    }
+
+    @Test fun partialLiteralBecomesNullInsteadOfBreakingTheObject() {
+        val o = Pipeline.parseNotes("""{"title":"Nota","all_day":fal""")
+        assertNotNull(o)
+        assertEquals("Nota", o!!.optString("title"))
+        assertTrue(o.isNull("all_day"))
+    }
+
+    @Test fun truncatedNestedArrayKeepsTheCompleteItems() {
+        val o = Pipeline.parseNotes(
+            """{"title":"Plan","tasks":[{"title":"A","due":"2026-12-13"},{"title":"B","due":"2026-12-14"},{"title":"C","du"""
+        )
+        assertNotNull(o)
+        val tasks = o!!.optJSONArray("tasks")
+        assertNotNull(tasks)
+        assertEquals(2, tasks!!.length())
+        assertEquals("A", tasks.optJSONObject(0)!!.optString("title"))
+        assertEquals("B", tasks.optJSONObject(1)!!.optString("title"))
+    }
+
+    @Test fun textAroundTheJsonIsIgnored() {
+        val o = Pipeline.parseNotes("Aquí tienes el resultado:\n{\"title\":\"Hola\",\"tags\":[\"una\"]}\nGracias")
+        assertNotNull(o)
+        assertEquals("Hola", o!!.optString("title"))
+        assertEquals(1, o.optJSONArray("tags")!!.length())
+    }
+
+    @Test fun jsonWithoutAnyNotesIsRejected() {
+        assertEquals(null, Pipeline.parseNotes("""{"foo":"bar"}"""))
+        assertEquals(null, Pipeline.parseNotes("""{"title":"","summary":"","tags":[]}"""))
+    }
 }

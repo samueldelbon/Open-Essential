@@ -45,4 +45,51 @@ class WhenFinderTest {
         assertTrue(WhenFinder.find("Bring the Q4 budget sheet. Meet at 1pm.", now).isEmpty())
         assertTrue(WhenFinder.find("I may go to the sun deck", now).isEmpty())
     }
+
+    @Test fun spanishTomorrowAndRelatedWords() {
+        assertEquals(LocalDate.of(2026, 11, 21), WhenFinder.find("mañana tengo cita con el dentista", now)[0].date)
+        assertEquals(LocalDate.of(2026, 11, 22), WhenFinder.find("pasado mañana entrego el informe", now)[0].date)
+        assertEquals(LocalDate.of(2026, 11, 20), WhenFinder.find("esta mañana llamé al banco", now)[0].date)
+        val f = WhenFinder.find("mañana por la mañana a las 9", now)[0]
+        assertEquals(LocalDate.of(2026, 11, 21), f.date)
+        assertEquals(LocalTime.of(9, 0), f.time)
+    }
+
+    @Test fun morningMananaIsATimeOfDayNotTomorrow() {
+        // "de la mañana" names the morning, so it must not add a day to the date.
+        assertTrue(WhenFinder.find("a las 10 de la mañana", now).isEmpty())
+        assertTrue(WhenFinder.find("salgo a las 7 de la mañana", now).isEmpty())
+    }
+
+    @Test fun spanishTimeRangesUseTheStartTime() {
+        val a = WhenFinder.find("el domingo de 10 a 18", now)[0]
+        assertEquals(LocalDate.of(2026, 11, 22), a.date)
+        assertEquals(LocalTime.of(10, 0), a.time)
+        val b = WhenFinder.find("el domingo de 2 a 4 de la tarde", now)[0]
+        assertEquals(LocalDate.of(2026, 11, 22), b.date)
+        assertEquals(LocalTime.of(14, 0), b.time)
+        val c = WhenFinder.find("mañana de 9 a 17", now)[0]
+        assertEquals(LocalDate.of(2026, 11, 21), c.date)
+        assertEquals(LocalTime.of(9, 0), c.time)
+    }
+
+    @Test fun timeRangesWithUnitsAreNotReadAsTimes() {
+        assertTrue(WhenFinder.find("trabajar de 10 a 18", now).isEmpty())
+        val f = WhenFinder.find("el domingo de 10 a 18 personas", now)[0]
+        assertEquals(LocalDate.of(2026, 11, 22), f.date)
+        assertEquals(null, f.time)
+    }
+
+    @Test fun monthsNeedADayAndDoNotMatchOrdinaryWords() {
+        // Words that merely start like a month must not become dates.
+        assertTrue(WhenFinder.find("dice 10 cosas", now).isEmpty())
+        assertTrue(WhenFinder.find("abre 2 cajas", now).isEmpty())
+        assertTrue(WhenFinder.find("junta 3 amigos", now).isEmpty())
+        assertTrue(WhenFinder.find("mayo", now).isEmpty())
+        assertTrue(WhenFinder.find("marzo", now).isEmpty())
+        // Real month dates still work, with or without a year.
+        assertEquals(LocalDate.of(2027, 5, 10), WhenFinder.find("10 de mayo", now)[0].date)
+        assertEquals(LocalDate.of(2027, 3, 5), WhenFinder.find("5 de marzo", now)[0].date)
+        assertEquals(LocalDate.of(2027, 1, 3), WhenFinder.find("3 de enero de 2027", now)[0].date)
+    }
 }
