@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,6 +32,7 @@ import com.craft.capturespace.data.Status
 import com.craft.capturespace.data.TYPE_IMAGE
 import com.craft.capturespace.data.TYPE_NOTE
 import com.craft.capturespace.data.TYPE_VOICE
+import com.craft.capturespace.shortcuts.Haptics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -142,10 +144,11 @@ fun DetailScreen(nav: Nav, id: Long) {
                 if (card.type != TYPE_VOICE || voiceTab == 0) {
                     if (card.summary.isNotBlank()) Block("Resumen") { Text(card.summary, color = t.text, fontSize = 15.sp, lineHeight = 22.sp) }
                     if (card.details.isNotEmpty()) Block("Detalles") {
-                        card.details.forEach { d ->
+                        com.craft.capturespace.data.Meta.dedupeDetails(card.details).forEach { d ->
                             Row(Modifier.padding(vertical = 4.dp)) {
                                 Text(detailEmoji(d.label)?.let { "$it  ${d.label}" } ?: d.label, color = t.text3, fontSize = 13.sp, modifier = Modifier.width(124.dp))
                                 val geo = if (d.label == "Location") com.craft.capturespace.ai.PhotoInfo.parse(d.value) else null
+                                val url = com.craft.capturespace.data.Meta.urlOf(d.label, d.value)
                                 if (geo != null) {
                                     // Coordinates from the photo: opened in the person's maps app only when tapped.
                                     Text(d.value, color = Palette.Blue, fontSize = 14.sp, modifier = Modifier.clickable(onClickLabel = "Abrir en mapas") {
@@ -154,6 +157,15 @@ fun DetailScreen(nav: Nav, id: Long) {
                                                 android.net.Uri.parse("geo:${geo.first},${geo.second}?q=${geo.first},${geo.second}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
                                         } catch (_: Exception) { android.widget.Toast.makeText(ctx, "No se encontró ninguna aplicación de mapas.", android.widget.Toast.LENGTH_SHORT).show() }
                                     })
+                                } else if (url != null) {
+                                    // One link row per destination: opens the URL in the browser.
+                                    Text(
+                                        d.value, color = Palette.Blue, fontSize = 14.sp,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).clickable(onClickLabel = "Abrir en el navegador") {
+                                            openInBrowser(ctx, url)
+                                        },
+                                    )
                                 } else SelectionContainer { Text(d.value, color = t.text, fontSize = 14.sp) }
                             }
                         }
@@ -197,17 +209,14 @@ fun DetailScreen(nav: Nav, id: Long) {
                             }
                         }
                     }
-                    if (card.tags.isNotEmpty()) {
-                        Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            card.tags.forEach { Chip("#$it") }
-                        }
-                    }
                 } else {
                     Block("Transcripción") {
                         SelectionContainer { Text(card.transcript.ifBlank { "No se detectó voz" }, color = t.text2, fontSize = 15.sp, lineHeight = 23.sp) }
                     }
                 }
             }
+
+            TagsSection(card, nav)
 
             // A document's text is shown read-only and in parts (a long one is far too big for an edit box).
             if (com.craft.capturespace.data.Meta.doc(card.meta) != null) DocumentText(card) else NoteEditor(card)
@@ -339,6 +348,145 @@ private fun Bullet(s: String) {
     }
 }
 
+private fun openInBrowser(ctx: android.content.Context, url: String) {
+    try {
+        val safe = com.craft.capturespace.data.Meta.fixDomainSpaces(url)
+        ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(safe)))
+    } catch (_: Exception) {
+        Toast.makeText(ctx, "No se encontró un navegador.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun normalizeTag(raw: String): String =
+    raw.trim().trimStart('#').trim().replace(Regex("\\s+"), "-").take(40)
+
+@Composable
+private fun TagChip(text: String, accent: Color, onClick: () -> Unit) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    val shape = RoundedCornerShape(50)
+    Box(
+        Modifier.clip(shape).border(1.dp, t.border, shape)
+            .clickable { Haptics.tap(ctx); onClick() }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text, color = accent, fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = 0.4.sp,
+            maxLines = 1, softWrap = false,
+        )
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun TagsSection(card: Card, nav: Nav) {
+    val t = LocalTones.current
+    val ctx = LocalContext.current
+    val repo = App.instance.repo
+    var editing by remember(card.id) { mutableStateOf(false) }
+    var adding by remember(card.id) { mutableStateOf(false) }
+    var newTag by remember(card.id) { mutableStateOf("") }
+    var pendingRemove by remember(card.id) { mutableStateOf<String?>(null) }
+    val shape = RoundedCornerShape(50)
+    Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel("Etiquetas")
+            Spacer(Modifier.weight(1f))
+            if (card.tags.isNotEmpty()) {
+                Text(
+                    if (editing) "LISTO" else "EDITAR",
+                    color = t.text2, fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp, letterSpacing = 1.sp,
+                    modifier = Modifier.clip(shape)
+                        .clickable { Haptics.tap(ctx); editing = !editing }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            card.tags.forEach { tag ->
+                TagChip(
+                    text = if (editing) "#$tag  ×" else "#$tag",
+                    accent = t.text2,
+                ) {
+                    if (editing) pendingRemove = tag else nav.push(Screen.Search("#$tag"))
+                }
+            }
+            TagChip(text = "+ TAG", accent = t.amber) {
+                newTag = ""
+                adding = true
+            }
+        }
+    }
+    if (adding) {
+        AlertDialog(
+            onDismissRequest = { adding = false },
+            containerColor = t.card,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    "AÑADIR ETIQUETA", color = t.amber, fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = 1.4.sp,
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = newTag,
+                    onValueChange = { newTag = it },
+                    singleLine = true,
+                    placeholder = { Text("#etiqueta") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val tag = normalizeTag(newTag)
+                        if (tag.isNotEmpty()) {
+                            repo.setTags(card.id, (card.tags + tag).distinctBy { it.lowercase() })
+                        }
+                        adding = false
+                    },
+                    enabled = normalizeTag(newTag).isNotEmpty(),
+                ) { Text("Añadir", color = t.text) }
+            },
+            dismissButton = {
+                TextButton(onClick = { adding = false }) { Text("Cancelar", color = t.text2) }
+            },
+        )
+    }
+    pendingRemove?.let { tag ->
+        AlertDialog(
+            onDismissRequest = { pendingRemove = null },
+            containerColor = t.card,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    "QUITAR ETIQUETA", color = Palette.Red, fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium, fontSize = 11.sp, letterSpacing = 1.4.sp,
+                )
+            },
+            text = { Text("Se quitará #$tag de esta captura.", color = t.text2, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    repo.setTags(card.id, card.tags.filterNot { it.equals(tag, ignoreCase = true) })
+                    pendingRemove = null
+                }) { Text("Quitar", color = Palette.Red, fontWeight = FontWeight.Medium) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemove = null }) { Text("Cancelar", color = t.text2) }
+            },
+        )
+    }
+}
+
 @Composable
 private fun NoteEditor(card: Card) {
     val t = LocalTones.current
@@ -356,7 +504,9 @@ private fun NoteEditor(card: Card) {
         Row {
             Spacer(Modifier.weight(1f))
             Pill("Guardar", {
-                App.instance.repo.setNote(card.id, text)
+                val fixed = com.craft.capturespace.data.Meta.fixDomainSpaces(text)
+                text = fixed
+                App.instance.repo.setNote(card.id, fixed)
                 dirty = false
                 if (card.type == TYPE_NOTE && App.instance.settings.autoAnalyze) {
                     Pipeline.reanalyse(App.instance, card.id, 1500)
@@ -482,7 +632,7 @@ private fun ShareSheet(card: Card, onClose: () -> Unit) {
 private fun LinkBlock(card: Card, l: com.craft.capturespace.data.Meta.Link) {
     val t = LocalTones.current
     val ctx = LocalContext.current
-    val open = { try { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(l.url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} }
+    val open = { openInBrowser(ctx, l.url) }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(t.card).clickable { open() }) {
         if (l.ok) l.image?.takeIf { java.io.File(it).exists() }?.let {
             CaptureImage(it, 1200, Modifier.fillMaxWidth().heightIn(max = 260.dp), crop = true)
@@ -490,7 +640,7 @@ private fun LinkBlock(card: Card, l: com.craft.capturespace.data.Meta.Link) {
         Column(Modifier.padding(14.dp)) {
             Text(l.site ?: l.host, color = t.text3, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (l.ok && l.title != null) Text(l.title, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            Text(l.url, color = t.text2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(com.craft.capturespace.data.Meta.fixDomainSpaces(l.url), color = t.text2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             when {
                 l.state == "fetching" -> Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Pulse(t.text3); Spacer(Modifier.width(8.dp)); Text("Obteniendo la vista previa pública…", color = t.text2, fontSize = 13.sp)

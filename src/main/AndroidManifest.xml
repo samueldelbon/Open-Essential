@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Only to keep the GPS position stored inside photos you share to the app (asked in Settings › Photos). -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+    <!-- Only when "Detectar capturas de pantalla" is enabled in Settings › Fotos. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Native calendar sync, only when enabled in Settings › Calendario. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
@@ -120,6 +123,17 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Integrated Messages: reads message notifications and caches reply actions. -->
+        <service
+            android:name=".messages.service.BriefNotificationListener"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <service
             android:name=".shortcuts.KeyService"
             android:exported="false"
@@ -176,6 +190,16 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- "Guardar" / "Descartar" buttons on the new-screenshot notification. -->
+        <receiver
+            android:name=".screenshots.ScreenshotActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.craft.capturespace.action.SAVE_SCREENSHOT" />
+                <action android:name="com.craft.capturespace.action.DISCARD_SCREENSHOT" />
             </intent-filter>
         </receiver>
 

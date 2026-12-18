@@ -30,8 +30,8 @@ android {
         targetSdk = 35
         // Own identity and versioning, independent of the original app's. Raise versionCode for
         // every release so updates install over the previous one and keep its data.
-        versionCode = 7
-        versionName = "1.5.0"
+        versionCode = 9
+        versionName = "0.4.2"
         // Measures the rules in mechanics.json inside the installed app (see tools/measure-mechanics.ps1).
         testInstrumentationRunner = "com.craft.capturespace.MeasureRules"
         // On-device engine (llama.cpp + mtmd), CPU only, 64-bit ARM phones only. Other processors
@@ -86,6 +86,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

@@ -41,6 +41,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.craft.capturespace.App
+import com.craft.capturespace.BuildConfig
 import com.craft.capturespace.R
 import com.craft.capturespace.ai.CloudAi
 import com.craft.capturespace.ai.LocalAi
@@ -51,6 +52,9 @@ import com.craft.capturespace.data.CalendarSync
 import com.craft.capturespace.data.CloudPrefs
 import com.craft.capturespace.data.Notifications
 import com.craft.capturespace.data.Reminders
+import com.craft.capturespace.messages.ui.hasNotificationListenerAccess
+import com.craft.capturespace.messages.ui.openNotificationListenerSettings
+import com.craft.capturespace.screenshots.ScreenshotObserver
 import com.craft.capturespace.shortcuts.CaptureTile
 import com.craft.capturespace.shortcuts.KeyService
 import kotlinx.coroutines.Dispatchers
@@ -58,7 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
+fun SettingsScreen(nav: Nav) {
     val t = LocalTones.current
     val ctx = LocalContext.current
     val s = App.instance.settings
@@ -74,12 +78,13 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
     }
     val serviceOn = remember(tick) { keyServiceEnabled(ctx) }
     val assistantOn = remember(tick) { isDefaultAssistant(ctx) }
+    val notificationAccessOn = remember(tick) { hasNotificationListenerAccess(ctx) }
 
     var linkPreviews by remember { mutableStateOf(s.linkPreviews == "on") }
     var auto by remember { mutableStateOf(s.autoAnalyze) }
     var autoCreateVoice by remember { mutableStateOf(s.autoCreateVoice) }
     var deleteCaptureAuto by remember { mutableStateOf(s.autoDeleteCaptureOnComplete) }
-    var theme by remember { mutableIntStateOf(s.theme) }
+    val theme by ThemeStore.theme.collectAsState()
     var filters by remember { mutableStateOf(s.showFilters) }
     var haptics by remember { mutableStateOf(s.haptics) }
     var volume by remember { mutableStateOf(s.volumeShortcut) }
@@ -91,6 +96,7 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
     var assist by remember { mutableStateOf(s.assistAction) }
     var reminders by remember { mutableStateOf(s.reminders) }
     var lead by remember { mutableIntStateOf(s.reminderLeadMinutes) }
+    var detectShots by remember(tick) { mutableStateOf(s.detectScreenshots && ScreenshotObserver.hasPermission(ctx)) }
 
     val cloud = App.instance.cloud
     var cloudProvider by remember { mutableStateOf(cloud.provider) }
@@ -118,6 +124,9 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
         tick++
     }
     LaunchedEffect(tick) {
+        if (s.detectScreenshots && ScreenshotObserver.hasPermission(ctx)) {
+            ScreenshotObserver.start(ctx.applicationContext)
+        }
         calendars = if (CalendarSync.hasPermissions(ctx)) {
             withContext(Dispatchers.IO) { CalendarSync.listCalendars(ctx.applicationContext) }
         } else emptyList()
@@ -125,6 +134,21 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
             calendarId = calendars.first().id
             s.calendarId = calendarId
         }
+    }
+
+    // Screenshot detection permission: images on Android 13+, external storage on Android 12-.
+    val screenshotPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            detectShots = true
+            s.detectScreenshots = true
+            ScreenshotObserver.start(ctx.applicationContext)
+        } else {
+            detectShots = false
+            s.detectScreenshots = false
+            ScreenshotObserver.stop(ctx.applicationContext)
+            Toast.makeText(ctx, "Permiso de imágenes necesario para detectar capturas.", Toast.LENGTH_SHORT).show()
+        }
+        tick++
     }
 
     // Native backup/export and restore/import through Android's document picker.
@@ -328,6 +352,28 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                 Toggle("Vibración táctil", "Una vibración suave en botones y atajos.", haptics) { haptics = it; s.haptics = it }
             }
 
+            // ---------------- Messages and notifications ----------------
+            Group("Mensajes y notificaciones") {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.card2).padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Acceso a notificaciones", color = t.text, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (notificationAccessOn) "Activado. Los mensajes de WhatsApp, Mensajes y Telegram llegan a la bandeja."
+                            else "Desactivado. Actívalo para reunir y responder tus mensajes desde Open Essential.",
+                            color = t.text2,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Pill(if (notificationAccessOn) "Gestionar" else "Activar", {
+                        openNotificationListenerSettings(ctx)
+                    }, filled = !notificationAccessOn)
+                }
+            }
+
             // ---------------- Photos ----------------
             Group("Fotos") {
                 var mediaLoc by remember(tick) { mutableStateOf(Build.VERSION.SDK_INT < 29 || ctx.checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
@@ -338,6 +384,26 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                     if (mediaLoc) "Gestionar" else "Permitir") {
                     if (mediaLoc) open(ctx, Intent(SysSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)))
                     else ask.launch(android.Manifest.permission.ACCESS_MEDIA_LOCATION)
+                }
+                Spacer(Modifier.height(4.dp))
+                Toggle(
+                    "Detectar capturas de pantalla",
+                    "Muestra una notificación al hacer una captura para guardarla en tu espacio o descartarla.",
+                    detectShots,
+                ) { on ->
+                    if (on) {
+                        if (ScreenshotObserver.hasPermission(ctx)) {
+                            detectShots = true
+                            s.detectScreenshots = true
+                            ScreenshotObserver.start(ctx.applicationContext)
+                        } else {
+                            screenshotPerm.launch(ScreenshotObserver.requiredPermission())
+                        }
+                    } else {
+                        detectShots = false
+                        s.detectScreenshots = false
+                        ScreenshotObserver.stop(ctx.applicationContext)
+                    }
                 }
             }
 
@@ -369,9 +435,15 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
                 }
             }
 
+            // ---------------- Appearance ----------------
+            Group("Apariencia") {
+                Text("Tema de la aplicación", color = t.text, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(8.dp))
+                ThemeChips(theme) { ThemeStore.set(it) }
+            }
+
             // ---------------- Look ----------------
             Group("Pantalla") {
-                Choice("Tema", theme.toString(), listOf("0" to "Sistema", "1" to "Claro", "2" to "Oscuro")) { theme = it.toInt(); s.theme = theme; onTheme(theme) }
                 Toggle("Mostrar filtros en la biblioteca", "Filtros de Capturas de pantalla, Voz, Notas y Enlaces encima de tus capturas.", filters) { filters = it; s.showFilters = it }
             }
 
@@ -454,10 +526,19 @@ fun SettingsScreen(nav: Nav, onTheme: (Int) -> Unit) {
             }
 
             Group("Acerca de") {
-                Text("Open Essential " + versionName(ctx), color = t.text)
+                Text("Open Essential " + BuildConfig.VERSION_NAME, color = t.text)
                 Text("Aplicación independiente. No afiliada a ningún fabricante de teléfonos.", color = t.text2, fontSize = 13.sp)
             }
-            Spacer(Modifier.height(40.dp))
+            Spacer(Modifier.height(24.dp))
+            Text(
+                "OPEN-ESSENTIAL v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                color = t.text3,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                letterSpacing = 1.1.sp,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 32.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
         }
     }
 }
@@ -469,6 +550,47 @@ private const val RESTRICTED_STEPS = """Android bloquea esto para las aplicacion
 2. Toca Abrir información de la app, luego el menú ⋮ de arriba a la derecha, luego "Permitir ajustes restringidos" y confirma con tu PIN o huella.
 3. Vuelve a Accesibilidad, abre "Open Essential buttons" y actívalo.
 Si no ves el menú ⋮, haz primero el paso 1; solo aparece después de que Android haya bloqueado la aplicación una vez."""
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ThemeChips(selected: AppTheme, onPick: (AppTheme) -> Unit) {
+    val t = LocalTones.current
+    val options = listOf(
+        AppTheme.SYSTEM to "Sistema",
+        AppTheme.LIGHT to "Claro",
+        AppTheme.DARK to "Oscuro",
+        AppTheme.GRAPHITE to "Grafito",
+        AppTheme.WARM_PAPER to "Papel",
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        options.forEach { (value, label) ->
+            val active = value == selected
+            val shape = RoundedCornerShape(50)
+            Box(
+                Modifier.clip(shape)
+                    .background(if (active) t.text else t.card2)
+                    .border(1.dp, if (active) t.text else t.border, shape)
+                    .clickable { if (!active) onPick(value) }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    color = if (active) t.bg else t.text2,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp,
+                    letterSpacing = 0.8.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {

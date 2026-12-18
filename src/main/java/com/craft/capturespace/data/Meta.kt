@@ -1,6 +1,7 @@
 package com.craft.capturespace.data
 
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Facts about a capture found by code, not by the model, stored as JSON in the card's `meta` column:
@@ -30,7 +31,9 @@ object Meta {
     ) {
         val ok get() = state == "ok"
         val failed get() = state in setOf("login", "offline", "timeout", "blocked", "notfound", "error")
-        val host: String get() = runCatching { java.net.URI(finalUrl ?: url).host?.removePrefix("www.") }.getOrNull() ?: url
+        val host: String
+            get() = runCatching { java.net.URI(fixDomainSpaces(finalUrl ?: url)).host?.removePrefix("www.") }
+                .getOrNull() ?: fixDomainSpaces(url)
     }
 
     /** "1 page", "12 pages", "1 slide"... */
@@ -59,4 +62,78 @@ object Meta {
 
     private fun parse(json: String?): JSONObject? = if (json.isNullOrBlank()) null else try { JSONObject(json) } catch (_: Exception) { null }
     private fun JSONObject.str(k: String): String? = optString(k).trim().takeIf { has(k) && it.isNotEmpty() }
+
+    private val commonTlds = setOf(
+        "com", "org", "net", "io", "es", "gov", "edu", "co", "app", "dev", "ai", "me", "info",
+        "biz", "tv", "uk", "de", "fr", "mx", "ar", "cl", "pe", "us", "ca", "it", "nl", "ru",
+        "jp", "cn", "br", "eu", "online", "site", "xyz", "gg", "ly", "be", "to", "in", "gl",
+        "so", "fm", "sh", "tech", "store", "blog",
+    )
+    private val domainWithSpacesRx = Regex(
+        """(?i)(?<![a-z0-9@])((?:https?://)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\s*\.\s*)+[a-z]{2,})(?![a-z0-9-])"""
+    )
+    private val linkLabels = setOf("link", "enlace", "url", "website", "sitio", "web", "página", "pagina", "site")
+
+    /**
+     * Joins a domain split by spaces ("github. com", "github .com") without touching ordinary
+     * sentences: only domains with a scheme, "www.", or a well-known ending are fixed.
+     */
+    fun fixDomainSpaces(text: String): String {
+        if (!text.contains('.') || !Regex("""\s*\.\s*""").containsMatchIn(text)) return text
+        return domainWithSpacesRx.replace(text) { m ->
+            val raw = m.value
+            val joined = raw.replace(Regex("""\s*\.\s*"""), ".")
+            val hasScheme = joined.startsWith("http://", true) || joined.startsWith("https://", true)
+            val tld = joined.substringAfterLast('.').lowercase(Locale.ROOT)
+            if (hasScheme || joined.lowercase(Locale.ROOT).startsWith("www.") || tld in commonTlds) joined else raw
+        }
+    }
+
+    /** The web address a detail row points to, if it is a link row or holds a full URL. */
+    fun urlOf(label: String, value: String): String? {
+        val v = fixDomainSpaces(value.trim())
+        if (v.startsWith("http://", true) || v.startsWith("https://", true)) return v
+        val l = label.trim().lowercase(Locale.ROOT)
+        if (l in linkLabels && Regex("""^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?$""", RegexOption.IGNORE_CASE).matches(v)) {
+            return "https://$v"
+        }
+        return null
+    }
+
+    /** Comparable form of a URL: no scheme, no "www.", no trailing slash. */
+    fun canonicalUrl(url: String): String =
+        url.trim().lowercase(Locale.ROOT)
+            .replace(Regex("^https?://"), "")
+            .removePrefix("www.")
+            .trimEnd('/')
+
+    /**
+     * One detail row per destination: drops repeats such as "Link: github.com" together with
+     * "Enlace: https://github.com/…", preferring the more specific address when both exist.
+     */
+    fun dedupeDetails(items: List<Detail>): List<Detail> {
+        val out = ArrayList<Detail>()
+        for (d in items) {
+            val fixed = d.copy(value = fixDomainSpaces(d.value))
+            val url = urlOf(fixed.label, fixed.value)
+            if (url == null) { out += fixed; continue }
+            val canon = canonicalUrl(url)
+            val host = canon.substringBefore('/')
+            val hasPath = canon.contains('/')
+            var handled = false
+            for (i in out.indices) {
+                val existingUrl = urlOf(out[i].label, out[i].value) ?: continue
+                val existingCanon = canonicalUrl(existingUrl)
+                val existingHost = existingCanon.substringBefore('/')
+                val existingHasPath = existingCanon.contains('/')
+                if (canon == existingCanon) { handled = true; break }
+                if (existingHost == host && (!hasPath || !existingHasPath)) {
+                    if (hasPath && !existingHasPath) out[i] = out[i].copy(value = fixed.value)
+                    handled = true; break
+                }
+            }
+            if (!handled) out += fixed
+        }
+        return out
+    }
 }

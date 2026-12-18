@@ -1,5 +1,7 @@
 package com.craft.capturespace.ui
 
+import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
@@ -20,6 +22,39 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Selectable Bento themes. SYSTEM follows the phone's dark/light setting. */
+enum class AppTheme { SYSTEM, LIGHT, DARK, GRAPHITE, WARM_PAPER }
+
+/**
+ * Persists the selected theme in SharedPreferences and exposes it as a StateFlow so every
+ * screen recomposes immediately when it changes, without restarting the app.
+ */
+object ThemeStore {
+    private const val PREFS = "settings"
+    private const val KEY = "app_theme"
+
+    private val _theme = MutableStateFlow(AppTheme.SYSTEM)
+    val theme: StateFlow<AppTheme> = _theme.asStateFlow()
+
+    private var prefs: SharedPreferences? = null
+
+    fun init(ctx: Context) {
+        if (prefs != null) return
+        val p = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs = p
+        val saved = p.getString(KEY, null)
+        _theme.value = AppTheme.entries.firstOrNull { it.name == saved } ?: AppTheme.SYSTEM
+    }
+
+    fun set(theme: AppTheme) {
+        _theme.value = theme
+        prefs?.edit()?.putString(KEY, theme.name)?.apply()
+    }
+}
 
 /**
  * Semantic accents. Red is reserved for active audio recording, critical alerts and the active
@@ -32,6 +67,7 @@ object Palette {
     val Yellow = Amber                 // kept for existing callers
     val YellowTint = Color(0x1AF5C400) // soft amber wash
     val Blue = Color(0xFF4C94EB)       // links and map coordinates
+    val Green = Color(0xFF34C759)      // done / positive semantic accent
     val InputBar = Color(0xFF323232)
     val InputText = Color(0xFFF2F2F2)
 }
@@ -76,7 +112,7 @@ data class Tones(
     val amber: Color,
 )
 
-/** iOS grouped light theme: #F2F2F7 page, pure white cards and #D1D1D6 hairlines. */
+/** Light Bento theme: #F2F2F7 page, pure white cards and #D1D1D6 hairlines. */
 val LightTones = Tones(
     dark = false,
     bg = Color(0xFFF2F2F7), card = Color(0xFFFFFFFF), card2 = Color(0xFFF2F2F7),
@@ -85,25 +121,50 @@ val LightTones = Tones(
     border = Color(0xFFD1D1D6), amber = Palette.AmberLight,
 )
 
-/** OLED dark theme: true black page, #121212 cards and #262626 hairlines. */
+/** OLED dark theme: true black page, #0F0F0F cards and #262626 hairlines. */
 val DarkTones = Tones(
     dark = true,
-    bg = Color(0xFF000000), card = Color(0xFF121212), card2 = Color(0xFF1C1C1C),
-    text = Color(0xFFFFFFFF), text2 = Color(0xFFCFCFCF), text3 = Color(0xFF8A8A8A),
+    bg = Color(0xFF000000), card = Color(0xFF0F0F0F), card2 = Color(0xFF1C1C1C),
+    text = Color(0xFFF5F5F5), text2 = Color(0xFFCFCFCF), text3 = Color(0xFF8A8A8A),
     divider = Color(0xFF262626), chip = Color(0xFF1A1A1A),
     border = Color(0xFF262626), amber = Palette.Amber,
 )
 
+/** Matte graphite dark theme: #18191B page, #212326 cards and #32353A hairlines. */
+val GraphiteTones = Tones(
+    dark = true,
+    bg = Color(0xFF18191B), card = Color(0xFF212326), card2 = Color(0xFF2A2C30),
+    text = Color(0xFFECEEEF), text2 = Color(0xFFB8BDC3), text3 = Color(0xFF8A9097),
+    divider = Color(0xFF32353A), chip = Color(0xFF2A2C30),
+    border = Color(0xFF32353A), amber = Palette.Amber,
+)
+
+/** Warm paper light theme: #F4EFE6 page, #FAF7F2 cards and #DDD5C7 hairlines. */
+val WarmPaperTones = Tones(
+    dark = false,
+    bg = Color(0xFFF4EFE6), card = Color(0xFFFAF7F2), card2 = Color(0xFFEFEAE0),
+    text = Color(0xFF1F1D1A), text2 = Color(0xFF4A443C), text3 = Color(0xFF7A7165),
+    divider = Color(0xFFDDD5C7), chip = Color(0xFFE8E0D2),
+    border = Color(0xFFDDD5C7), amber = Color(0xFFC48A00),
+)
+
 val LocalTones = staticCompositionLocalOf { LightTones }
 
+fun resolveTones(theme: AppTheme, systemDark: Boolean): Tones = when (theme) {
+    AppTheme.SYSTEM -> if (systemDark) DarkTones else LightTones
+    AppTheme.LIGHT -> LightTones
+    AppTheme.DARK -> DarkTones
+    AppTheme.GRAPHITE -> GraphiteTones
+    AppTheme.WARM_PAPER -> WarmPaperTones
+}
+
+fun isDarkAppTheme(theme: AppTheme, systemDark: Boolean): Boolean =
+    resolveTones(theme, systemDark).dark
+
 @Composable
-fun SpaceTheme(mode: Int, content: @Composable () -> Unit) {
-    val dark = when (mode) {
-        1 -> false
-        2 -> true
-        else -> isSystemInDarkTheme()
-    }
-    val t = if (dark) DarkTones else LightTones
+fun SpaceTheme(theme: AppTheme, content: @Composable () -> Unit) {
+    val dark = isDarkAppTheme(theme, isSystemInDarkTheme())
+    val t = resolveTones(theme, isSystemInDarkTheme())
     val scheme = if (dark) darkColorScheme(
         primary = t.text, onPrimary = t.bg, background = t.bg, onBackground = t.text,
         surface = t.card, onSurface = t.text, surfaceVariant = t.card2, onSurfaceVariant = t.text2,

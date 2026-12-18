@@ -46,6 +46,11 @@ class Settings(ctx: Context) {
         get() = str("link_previews", "ask")
         set(v) = put("link_previews", v)
 
+    /** Watch MediaStore for new screenshots and offer to save or discard them. */
+    var detectScreenshots: Boolean
+        get() = bool("detect_screenshots", false)
+        set(v) = put("detect_screenshots", v)
+
     /** The profile picture: one of [com.craft.capturespace.ui.Avatars] ids, or "none". */
     var avatar: String
         get() = str("avatar", "none")

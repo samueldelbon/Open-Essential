@@ -36,7 +36,8 @@ object LinkPreview {
 
     private val urlRx = Regex("""https?://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
 
-    fun firstUrl(text: String): String? = urlRx.find(text)?.value?.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"')
+    fun firstUrl(text: String): String? = urlRx.find(Meta.fixDomainSpaces(text))?.value
+        ?.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"')
         ?.takeIf { it.length > 10 && runCatching { URL(it).host }.getOrNull()?.contains('.') == true }
 
     /** Fetch the preview (on a background thread), save it, then analyse the capture. */
@@ -56,7 +57,7 @@ object LinkPreview {
     }
 
     fun fetch(ctx: Context, url: String): Meta.Link {
-        val base = Meta.Link(url)
+        val base = Meta.Link(Meta.fixDomainSpaces(url))
         if (!online(ctx)) return base.copy(state = "offline", message = "Preview not available: you're offline. Tap Fetch preview to try again.")
         return try {
             when {
