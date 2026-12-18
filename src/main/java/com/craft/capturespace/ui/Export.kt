@@ -17,6 +17,9 @@ import com.craft.capturespace.App
 import com.craft.capturespace.data.Card
 import com.craft.capturespace.data.TYPE_IMAGE
 import com.craft.capturespace.data.TYPE_VOICE
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.OutputStream
 
@@ -87,37 +90,55 @@ object Export {
     }
 
     fun saveMarkdown(ctx: Context, c: Card) {
-        val ok = save(ctx, safeName(c) + ".md", "text/markdown", "files") { it.write(markdown(c).toByteArray()) }
-        toast(ctx, if (ok) "Markdown guardado en Archivos" else "No se pudo guardar el archivo Markdown.")
+        App.instance.scope.launch {
+            val ok = save(ctx, safeName(c) + ".md", "text/markdown", "files") { it.write(markdown(c).toByteArray()) }
+            withContext(Dispatchers.Main.immediate) {
+                toast(ctx, if (ok) "Markdown guardado en Archivos" else "No se pudo guardar el archivo Markdown.")
+            }
+        }
     }
 
     fun saveImage(ctx: Context, c: Card) {
-        val f = c.file?.let { File(it) }
-        val ok = f != null && f.exists() && save(ctx, safeName(c) + (if (c.mime == "image/png") ".png" else ".jpg"), c.mime ?: "image/jpeg", "image") { o -> f.inputStream().use { it.copyTo(o) } }
-        toast(ctx, if (ok) "Imagen guardada en Fotos" else "No se pudo guardar la imagen.")
+        App.instance.scope.launch {
+            val f = c.file?.let { File(it) }
+            val ok = f != null && f.exists() && save(ctx, safeName(c) + (if (c.mime == "image/png") ".png" else ".jpg"), c.mime ?: "image/jpeg", "image") { o -> f.inputStream().use { it.copyTo(o) } }
+            withContext(Dispatchers.Main.immediate) {
+                toast(ctx, if (ok) "Imagen guardada en Fotos" else "No se pudo guardar la imagen.")
+            }
+        }
     }
 
     fun saveAudio(ctx: Context, c: Card) {
-        val f = c.file?.let { File(it) }
-        val ok = f != null && f.exists() && save(ctx, safeName(c) + "." + f.extension, c.mime ?: "audio/aac", "audio") { o -> f.inputStream().use { it.copyTo(o) } }
-        toast(ctx, if (ok) "Grabación de audio guardada en Archivos" else "No se pudo guardar la grabación de audio.")
+        App.instance.scope.launch {
+            val f = c.file?.let { File(it) }
+            val ok = f != null && f.exists() && save(ctx, safeName(c) + "." + f.extension, c.mime ?: "audio/aac", "audio") { o -> f.inputStream().use { it.copyTo(o) } }
+            withContext(Dispatchers.Main.immediate) {
+                toast(ctx, if (ok) "Grabación de audio guardada en Archivos" else "No se pudo guardar la grabación de audio.")
+            }
+        }
     }
 
     /** Share in one format from the share sheet: "image" (the capture itself), "pdf" or "markdown". */
     fun shareAs(ctx: Context, c: Card, format: String) {
         if (format == "image") return share(ctx, c)
-        try {
-            val dir = File(ctx.cacheDir, "exports").apply { mkdirs() }
-            val f = File(dir, safeName(c) + if (format == "pdf") ".pdf" else ".md")
-            f.outputStream().use { if (format == "pdf") writePdf(c, it) else it.write(markdown(c).toByteArray()) }
-            val i = Intent(Intent.ACTION_SEND).setType(if (format == "pdf") "application/pdf" else "text/markdown")
-                .putExtra(Intent.EXTRA_SUBJECT, c.displayTitle)
-                .putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(ctx, AUTH, f))
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (format != "pdf") i.putExtra(Intent.EXTRA_TEXT, markdown(c))
-            ctx.startActivity(Intent.createChooser(i, "Compartir").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch (e: Exception) {
-            toast(ctx, "No se pudo compartir. Inténtalo de nuevo.")
+        App.instance.scope.launch {
+            try {
+                val dir = File(ctx.cacheDir, "exports").apply { mkdirs() }
+                val f = File(dir, safeName(c) + if (format == "pdf") ".pdf" else ".md")
+                f.outputStream().use { if (format == "pdf") writePdf(c, it) else it.write(markdown(c).toByteArray()) }
+                val i = Intent(Intent.ACTION_SEND).setType(if (format == "pdf") "application/pdf" else "text/markdown")
+                    .putExtra(Intent.EXTRA_SUBJECT, c.displayTitle)
+                    .putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(ctx, AUTH, f))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (format != "pdf") i.putExtra(Intent.EXTRA_TEXT, markdown(c))
+                withContext(Dispatchers.Main.immediate) {
+                    ctx.startActivity(Intent.createChooser(i, "Compartir").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main.immediate) {
+                    toast(ctx, "No se pudo compartir. Inténtalo de nuevo.")
+                }
+            }
         }
     }
 
@@ -157,33 +178,39 @@ object Export {
     }
 
     fun savePdf(ctx: Context, c: Card) {
-        val doc = PdfDocument()
-        try {
-            val w = 595; val h = 842; val margin = 48
-            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f }
-            val text = markdown(c).replace("**", "").replace("_", "")
-            val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, w - margin * 2).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
-            var line = 0
-            var pageNo = 1
-            while (line < layout.lineCount) {
-                val page = doc.startPage(PdfDocument.PageInfo.Builder(w, h, pageNo++).create())
-                val top = layout.getLineTop(line)
-                var last = line
-                while (last < layout.lineCount && layout.getLineBottom(last) - top <= h - margin * 2) last++
-                page.canvas.save()
-                page.canvas.translate(margin.toFloat(), (margin - top).toFloat())
-                page.canvas.clipRect(0, top, w, layout.getLineBottom(last - 1))
-                layout.draw(page.canvas)
-                page.canvas.restore()
-                doc.finishPage(page)
-                line = last
+        App.instance.scope.launch {
+            val doc = PdfDocument()
+            try {
+                val w = 595; val h = 842; val margin = 48
+                val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f }
+                val text = markdown(c).replace("**", "").replace("_", "")
+                val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, w - margin * 2).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
+                var line = 0
+                var pageNo = 1
+                while (line < layout.lineCount) {
+                    val page = doc.startPage(PdfDocument.PageInfo.Builder(w, h, pageNo++).create())
+                    val top = layout.getLineTop(line)
+                    var last = line
+                    while (last < layout.lineCount && layout.getLineBottom(last) - top <= h - margin * 2) last++
+                    page.canvas.save()
+                    page.canvas.translate(margin.toFloat(), (margin - top).toFloat())
+                    page.canvas.clipRect(0, top, w, layout.getLineBottom(last - 1))
+                    layout.draw(page.canvas)
+                    page.canvas.restore()
+                    doc.finishPage(page)
+                    line = last
+                }
+                val ok = save(ctx, safeName(c) + ".pdf", "application/pdf", "files") { doc.writeTo(it) }
+                withContext(Dispatchers.Main.immediate) {
+                    toast(ctx, if (ok) "PDF guardado en Archivos" else "No se pudo guardar el PDF.")
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main.immediate) {
+                    toast(ctx, "No se pudo guardar el PDF.")
+                }
+            } finally {
+                doc.close()
             }
-            val ok = save(ctx, safeName(c) + ".pdf", "application/pdf", "files") { doc.writeTo(it) }
-            toast(ctx, if (ok) "PDF guardado en Archivos" else "No se pudo guardar el PDF.")
-        } catch (e: Exception) {
-            toast(ctx, "No se pudo guardar el PDF.")
-        } finally {
-            doc.close()
         }
     }
 

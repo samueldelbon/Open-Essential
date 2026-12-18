@@ -8,6 +8,8 @@ import com.craft.capturespace.data.CloudPrefs
 import com.craft.capturespace.data.Notifications
 import com.craft.capturespace.data.Repo
 import com.craft.capturespace.data.Settings
+import com.craft.capturespace.screenshots.ScreenshotObserver
+import com.craft.capturespace.ui.ThemeStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +27,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        ThemeStore.init(this)
         settings = Settings(this)
         cloud = CloudPrefs(this)
         // No AI key is used: erase any key an earlier version saved on this phone.
@@ -32,6 +35,7 @@ class App : Application() {
         repo = Repo(this)
         Notifications.createChannels(this)
         if (settings.notificationShortcut) Notifications.showShortcut(this)
+        if (settings.detectScreenshots && ScreenshotObserver.hasPermission(this)) ScreenshotObserver.start(this)
         scope.launch {
             repo.purgeTrash()
             com.craft.capturespace.ai.Models.refreshNow(this@App) // size + SHA-256 check before any use
@@ -53,6 +57,7 @@ class App : Application() {
     /** Frees the on-device engines when Android asks for memory and nothing is being analysed. */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        com.craft.capturespace.ui.Thumbs.clear()
         if (level >= TRIM_MEMORY_BACKGROUND && !com.craft.capturespace.ai.LocalAi.busy()) {
             scope.launch { com.craft.capturespace.ai.LocalAi.close() }
         }

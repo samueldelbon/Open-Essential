@@ -34,6 +34,7 @@ import com.craft.capturespace.data.TRASH_DAYS
 import com.craft.capturespace.data.TYPE_IMAGE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -48,11 +49,11 @@ fun TopBar(title: String, nav: Nav, actions: @Composable RowScope.() -> Unit = {
 
 // ---------- Search: "Ask or search space..." ----------
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun SearchScreen(nav: Nav) {
+fun SearchScreen(nav: Nav, initialQuery: String = "") {
     val t = LocalTones.current
-    var query by rememberSaveable_ { mutableStateOf("") }
-    var submitted by remember { mutableStateOf("") }
+    var query by androidx.compose.runtime.saveable.rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
     var result by remember { mutableStateOf<Pipeline.SearchResult?>(null) }
     var busy by remember { mutableStateOf(false) }
     var tasks by remember { mutableStateOf<List<com.craft.capturespace.data.PlanItem>>(emptyList()) }
@@ -60,15 +61,28 @@ fun SearchScreen(nav: Nav) {
     val fr = remember { FocusRequester() }
     val kb = LocalSoftwareKeyboardController.current
     val cols = gridColumns().coerceAtMost(5) // the page is at most 960 dp wide
+    val allCards by repoState { it.cards() }
+    val allTags = remember(allCards) {
+        allCards.orEmpty().flatMap { it.tags }.map { it.trim() }.filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
+    }
     LaunchedEffect(Unit) { delay(150); fr.requestFocus() }
-    LaunchedEffect(submitted) {
-        if (submitted.isBlank()) return@LaunchedEffect
+    // Manual, offline search in real time: a short pause while typing avoids querying per keystroke.
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            result = null
+            tasks = emptyList()
+            busy = false
+            return@LaunchedEffect
+        }
         busy = true
-        result = withContext(Dispatchers.IO) { Pipeline.search(submitted) }
-        // Tasks and events whose title has the words searched for, as in the original's search.
-        tasks = withContext(Dispatchers.IO) {
+        delay(180)
+        result = withContext(Dispatchers.IO) { Pipeline.search(q, allowAnswer = false) }
+        // Tasks and events whose title has the words searched for (never for a #tag filter).
+        tasks = if ('#' in q) emptyList() else withContext(Dispatchers.IO) {
             com.craft.capturespace.App.instance.repo.items().filter {
-                !it.done && com.craft.capturespace.ai.TextSearch.match(submitted, listOf(com.craft.capturespace.ai.TextSearch.Field("Tarea", it.title, 1))) != null
+                !it.done && com.craft.capturespace.ai.TextSearch.match(q, listOf(com.craft.capturespace.ai.TextSearch.Field("Tarea", it.title, 1))) != null
             }.take(6)
         }
         busy = false
@@ -81,8 +95,28 @@ fun SearchScreen(nav: Nav) {
         }
         val r = result
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (allTags.isNotEmpty() && (query.isBlank() || query.trimStart().startsWith("#"))) {
+                item {
+                    Column {
+                        SectionLabel("Etiquetas")
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            allTags.forEach { tag ->
+                                Chip("#$tag", selected = query.trim().equals("#$tag", ignoreCase = true)) {
+                                    query = "#$tag"
+                                    kb?.hide()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (busy) item { Row(verticalAlignment = Alignment.CenterVertically) { Pulse(); Spacer(Modifier.width(8.dp)); Text("Buscando en tu espacio…", color = t.text2) } }
-            else if (r == null) item { Text("Introduce una palabra clave o una descripción de lo que buscas. Haz una pregunta para obtener una respuesta de tus capturas.", color = t.text3, fontSize = 14.sp) }
+            else if (r == null) item { Text("Busca en títulos, resúmenes, notas, enlaces y etiquetas. Escribe #etiqueta para filtrar por un tag.", color = t.text3, fontSize = 14.sp) }
             else {
                 r.answer?.let { a ->
                     item {
@@ -158,7 +192,7 @@ fun SearchScreen(nav: Nav) {
                 colors = TextFieldDefaults.colors(focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent, unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
                     focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent, unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submitted = query.trim(); kb?.hide() }),
+                keyboardActions = KeyboardActions(onSearch = { kb?.hide() }),
             )
             if (query.isNotEmpty()) IconButton(Ico.Close, { query = "" }, description = "Borrar")
         }
@@ -166,10 +200,6 @@ fun SearchScreen(nav: Nav) {
 }
 
 // small helpers kept local to avoid extra imports in this file
-@Composable
-private fun <T> rememberSaveable_(init: () -> MutableState<T>): MutableState<T> =
-    androidx.compose.runtime.saveable.rememberSaveable { init() }
-
 private fun <T> androidx.compose.foundation.lazy.LazyListScope.itemsIndexed_(list: List<T>, content: @Composable (Int, T) -> Unit) {
     items(list.size) { i -> content(i, list[i]) }
 }
@@ -239,6 +269,10 @@ fun TrashScreen(nav: Nav) {
     val repo = App.instance.repo
     val cards by repoState { it.trash() }
     var emptyAll by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun onIo(block: () -> Unit) {
+        scope.launch { withContext(Dispatchers.IO) { block() } }
+    }
     Column(Modifier.fillMaxSize().background(t.bg)) {
         TopBar("Papelera", nav) { if (!cards.isNullOrEmpty()) IconButton(Ico.Trash, { emptyAll = true }, description = "Vaciar papelera") }
         Text("Las capturas se eliminarán permanentemente después de $TRASH_DAYS días", color = t.text3, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp))
@@ -252,8 +286,8 @@ fun TrashScreen(nav: Nav) {
                         Text(c.displayTitle, color = t.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${left.coerceAtLeast(0)} DÍAS", color = t.text3, fontSize = 11.sp)
                     }
-                    IconButton(Ico.Restore, { repo.restore(c.id) }, description = "Restaurar")
-                    IconButton(Ico.Trash, { repo.deleteForever(c.id) }, tint = Palette.Red, description = "Eliminar para siempre")
+                    IconButton(Ico.Restore, { onIo { repo.restore(c.id) } }, description = "Restaurar")
+                    IconButton(Ico.Trash, { onIo { repo.deleteForever(c.id) } }, tint = Palette.Red, description = "Eliminar para siempre")
                 }
             }
         }
@@ -262,7 +296,11 @@ fun TrashScreen(nav: Nav) {
         onDismissRequest = { emptyAll = false }, containerColor = t.card,
         title = { Text("¿Seguro que quieres eliminar?") },
         text = { Text("Estas capturas se eliminarán y no se podrán restaurar.") },
-        confirmButton = { TextButton(onClick = { emptyAll = false; cards?.forEach { repo.deleteForever(it.id) } }) { Text("Eliminar", color = Palette.Red) } },
+        confirmButton = { TextButton(onClick = {
+            emptyAll = false
+            val ids = cards.orEmpty().map { it.id }
+            onIo { ids.forEach { repo.deleteForever(it) } }
+        }) { Text("Eliminar", color = Palette.Red) } },
         dismissButton = { TextButton(onClick = { emptyAll = false }) { Text("Cancelar", color = t.text2) } }
     )
 }

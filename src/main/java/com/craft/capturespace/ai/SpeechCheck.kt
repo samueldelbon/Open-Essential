@@ -24,6 +24,7 @@ object SpeechCheck {
     const val ZCR_MIN = 0.03f
     const val GAP_FORGIVENESS_MS = 60
     const val SILENCE_DBFS = -120f
+    private const val MAX_DECODE_ITERATIONS = 100_000
 
     data class Result(val speech: Boolean, val onsetMs: Int, val longestRunMs: Int, val loudestDbfs: Float)
 
@@ -93,17 +94,18 @@ object SpeechCheck {
             ex.selectTrack(track)
             val fmt = ex.getTrackFormat(track)
             val codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
-            codec.configure(fmt, null, null, 0)
-            codec.start()
-            var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-            val mono = ArrayList<Float>()
-            val info = MediaCodec.BufferInfo()
-            var inputDone = false
-            var outputDone = false
-            val need = { rate.toLong() * (MAX_ANALYZE_MS + 200) / 1000 }
             try {
-                while (!outputDone && mono.size < need()) {
+                codec.configure(fmt, null, null, 0)
+                codec.start()
+                var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                val mono = ArrayList<Float>()
+                val info = MediaCodec.BufferInfo()
+                var inputDone = false
+                var outputDone = false
+                val need = { rate.toLong() * (MAX_ANALYZE_MS + 200) / 1000 }
+                var iterations = 0
+                while (!outputDone && mono.size < need() && iterations++ < MAX_DECODE_ITERATIONS) {
                     if (!inputDone) {
                         val i = codec.dequeueInputBuffer(10_000)
                         if (i >= 0) {
@@ -137,22 +139,23 @@ object SpeechCheck {
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
                     }
                 }
+                if (mono.isEmpty() || rate <= 0) return null
+                if (rate == SAMPLE_RATE) return mono.toFloatArray()
+                val outLen = (mono.size.toLong() * SAMPLE_RATE / rate).toInt()
+                val step = rate.toDouble() / SAMPLE_RATE
+                return FloatArray(outLen) { j ->
+                    val pos = j * step
+                    val a = pos.toInt().coerceAtMost(mono.size - 1)
+                    val b = min(a + 1, mono.size - 1)
+                    val t = (pos - a).toFloat()
+                    mono[a] * (1 - t) + mono[b] * t
+                }
             } finally {
-                codec.stop(); codec.release()
-            }
-            if (mono.isEmpty() || rate <= 0) return null
-            if (rate == SAMPLE_RATE) return mono.toFloatArray()
-            val outLen = (mono.size.toLong() * SAMPLE_RATE / rate).toInt()
-            val step = rate.toDouble() / SAMPLE_RATE
-            return FloatArray(outLen) { j ->
-                val pos = j * step
-                val a = pos.toInt().coerceAtMost(mono.size - 1)
-                val b = min(a + 1, mono.size - 1)
-                val t = (pos - a).toFloat()
-                mono[a] * (1 - t) + mono[b] * t
+                runCatching { codec.stop() }
+                runCatching { codec.release() }
             }
         } finally {
-            ex.release()
+            runCatching { ex.release() }
         }
     }
 }

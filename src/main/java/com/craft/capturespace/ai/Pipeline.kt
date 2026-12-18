@@ -1297,10 +1297,19 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
         } catch (_: Exception) { 0f }
         val scale = minOf(1f, Limits.IMAGE_MAX_PX.toFloat() / maxOf(bmp0.width, bmp0.height))
         val m = Matrix().apply { postScale(scale, scale); postRotate(rot) }
-        val bmp = Bitmap.createBitmap(bmp0, 0, 0, bmp0.width, bmp0.height, m, true)
-        val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
-        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        val bmp = try {
+            Bitmap.createBitmap(bmp0, 0, 0, bmp0.width, bmp0.height, m, true)
+        } catch (e: Exception) {
+            bmp0.recycle(); throw e
+        }
+        if (bmp !== bmp0) bmp0.recycle()
+        return try {
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } finally {
+            bmp.recycle()
+        }
     }
 
     /** Decodes a picture, honours its EXIF rotation and scales it under [maxSide] and the hard cap; RGB bytes. */
@@ -1324,8 +1333,17 @@ Responde con un único objeto JSON compacto en una sola línea (sin indentación
         val px = bmp0.width * scale * bmp0.height * scale
         if (px > ImagePolicy.HARD_CAP_PIXELS) scale *= Math.sqrt(ImagePolicy.HARD_CAP_PIXELS / px.toDouble()).toFloat()
         val m = Matrix().apply { postScale(scale, scale); postRotate(rot) }
-        val bmp = Bitmap.createBitmap(bmp0, 0, 0, bmp0.width, bmp0.height, m, true)
-        return rgb(bmp)
+        val bmp = try {
+            Bitmap.createBitmap(bmp0, 0, 0, bmp0.width, bmp0.height, m, true)
+        } catch (e: Exception) {
+            bmp0.recycle(); throw e
+        }
+        if (bmp !== bmp0) bmp0.recycle()
+        return try {
+            rgb(bmp)
+        } finally {
+            bmp.recycle()
+        }
     }
 
     /** RGB bytes (no alpha, transparent areas on white) of a bitmap. */

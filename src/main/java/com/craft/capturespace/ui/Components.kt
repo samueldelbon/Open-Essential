@@ -69,7 +69,7 @@ fun <T> repoState(vararg keys: Any?, load: (Repo) -> T): State<T?> {
 
 // ---------- icons (drawn, so they match the thin line style) ----------
 
-enum class Ico { Mic, Camera, Image, Note, Screen, Stop, Pause, Play, Flag, Back, Search, Gear, More, Plus, Check, Trash, Share, Close, Calendar, Folder, Sparkle, Restore, Edit, Link }
+enum class Ico { Mic, Camera, Image, Note, Screen, Stop, Pause, Play, Flag, Back, Search, Gear, More, Plus, Check, Trash, Share, Close, Calendar, Folder, Sparkle, Restore, Edit, Link, Message }
 
 @Composable
 fun Icon(kind: Ico, tint: Color = LocalTones.current.text, size: Dp = 22.dp, modifier: Modifier = Modifier) {
@@ -178,6 +178,10 @@ private fun DrawScope.drawIco(k: Ico, c: Color) {
             drawRoundRect(c, Offset(0.54f * w, 0.41f * w), Size(0.34f * w, 0.18f * w), CornerRadius(0.09f * w), style = st)
             line(0.4f, 0.5f, 0.6f, 0.5f)
         }
+        Ico.Message -> {
+            drawRoundRect(c, Offset(0.12f * w, 0.16f * w), Size(0.76f * w, 0.56f * w), CornerRadius(0.14f * w), style = st)
+            line(0.34f, 0.72f, 0.3f, 0.86f); line(0.3f, 0.86f, 0.5f, 0.72f)
+        }
     }
 }
 
@@ -193,7 +197,14 @@ fun IconButton(kind: Ico, onClick: () -> Unit, modifier: Modifier = Modifier, ti
 // ---------- images ----------
 
 object Thumbs {
-    private val cache = LruCache<String, Bitmap>(40)
+    private val maxBytes: Int = (Runtime.getRuntime().maxMemory() / 8L)
+        .coerceAtMost(32L * 1024 * 1024)
+        .coerceAtLeast(1024L)
+        .toInt()
+    private val cache = object : LruCache<String, Bitmap>(maxBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+    fun clear() = cache.evictAll()
     fun cached(path: String, max: Int): Bitmap? = cache.get("$path#$max")
 
     fun load(path: String, max: Int): Bitmap? {
@@ -204,17 +215,25 @@ object Thumbs {
             var s = 1
             while (maxOf(o.outWidth, o.outHeight) / (s * 2) >= max) s *= 2
             var b = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = s }) ?: return null
-            val rot = try {
-                when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
+            try {
+                val rot = try {
+                    when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                } catch (_: Exception) { 0f }
+                if (rot != 0f) {
+                    val rotated = Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(rot) }, true)
+                    if (rotated !== b) { b.recycle(); b = rotated }
                 }
-            } catch (_: Exception) { 0f }
-            if (rot != 0f) b = Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(rot) }, true)
-            cache.put("$path#$max", b)
-            b
+                cache.put("$path#$max", b)
+                b
+            } catch (e: Exception) {
+                if (!b.isRecycled) b.recycle()
+                null
+            }
         } catch (e: Exception) {
             null
         }

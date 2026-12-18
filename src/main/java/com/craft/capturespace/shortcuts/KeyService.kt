@@ -173,9 +173,12 @@ class KeyService : AccessibilityService(), SharedPreferences.OnSharedPreferenceC
                     val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
                     val bmp = hw?.copy(Bitmap.Config.ARGB_8888, false)
                     result.hardwareBuffer.close()
+                    if (hw != null && !hw.isRecycled) hw.recycle()
                     if (bmp == null) { toast("Couldn't capture the screen"); return }
                     val ctx = applicationContext
-                    App.instance.scope.launch { Importer.bitmap(ctx, bmp, source) }
+                    App.instance.scope.launch {
+                        try { Importer.bitmap(ctx, bmp, source) } finally { if (!bmp.isRecycled) bmp.recycle() }
+                    }
                     toast("Captured to Open Essential")
                 }
 

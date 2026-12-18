@@ -26,10 +26,11 @@ object Importer {
      */
     fun note(ctx: Context, text: String, sourceApp: String? = null): Long? {
         if (text.isBlank()) return null
-        val url = LinkPreview.firstUrl(text)
+        val fixed = Meta.fixDomainSpaces(text)
+        val url = LinkPreview.firstUrl(fixed)
         val choice = App.instance.settings.linkPreviews
         val meta = url?.let { Meta.of(Meta.Link(it, state = when (choice) { "on" -> "new"; "off" -> "skipped"; else -> "asked" })) }
-        val id = App.instance.repo.insertCard(TYPE_NOTE, note = text.trim(), sourceApp = sourceApp, meta = meta)
+        val id = App.instance.repo.insertCard(TYPE_NOTE, note = fixed.trim(), sourceApp = sourceApp, meta = meta)
         when {
             url != null && choice == "on" -> LinkPreview.fetchThenAnalyse(ctx, id)
             url != null && choice == "ask" -> {} // analysed once the person answers the question (ShareActivity / the capture page)
@@ -55,7 +56,11 @@ object Importer {
 
     fun bitmap(ctx: Context, bmp: Bitmap, sourceApp: String?, note: String = ""): Long {
         val f = App.instance.repo.newFile("png")
-        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        try {
+            f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } finally {
+            bmp.recycle()
+        }
         val id = App.instance.repo.insertCard(TYPE_IMAGE, note = note, file = f.absolutePath, mime = "image/png", sourceApp = sourceApp)
         analyse(ctx, id)
         return id
