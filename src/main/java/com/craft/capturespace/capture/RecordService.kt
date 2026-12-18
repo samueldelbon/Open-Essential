@@ -24,6 +24,7 @@ import java.io.File
 
 /** Live state of the one recording that can run at a time. */
 object Recording {
+    @Volatile var cancelledBeforeStart = false
     var active by mutableStateOf(false)
     var startedAt by mutableLongStateOf(0L)
     var level by mutableStateOf(0f)
@@ -47,6 +48,7 @@ object Recording {
 
     fun start(ctx: Context): Boolean {
         if (active) return true
+        cancelledBeforeStart = false
         val i = Intent(ctx, RecordService::class.java).setAction(RecordService.START)
         if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
         return true
@@ -88,6 +90,11 @@ object Recording {
     }
 
     fun cancel(ctx: Context) {
+        if (!active && recorder == null) {
+            // The service may still be starting: let begin() enter foreground and stop itself.
+            cancelledBeforeStart = true
+            return
+        }
         try { recorder?.stop() } catch (_: Exception) {}
         recorder?.release()
         file?.delete()
@@ -125,6 +132,11 @@ class RecordService : Service() {
         if (Build.VERSION.SDK_INT >= 29) startForeground(Notifications.ID_RECORD, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         else startForeground(Notifications.ID_RECORD, n)
 
+        if (Recording.cancelledBeforeStart) {
+            Recording.cancelledBeforeStart = false
+            stopSelf()
+            return
+        }
         if (Recording.recorder != null) return
         val f = App.instance.repo.newFile("aac")
         val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()

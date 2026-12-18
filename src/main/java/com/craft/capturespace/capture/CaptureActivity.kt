@@ -68,8 +68,12 @@ class CaptureActivity : ComponentActivity() {
     private val pickImage = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri == null) { mode = "menu"; return@registerForActivityResult }
         val ctx = applicationContext
-        App.instance.scope.launch { Importer.imageUri(ctx, uri) }
-        toast("Guardado en Open Essential"); finish()
+        App.instance.scope.launch {
+            Importer.imageUri(ctx, uri)
+            runOnUiThread {
+                toast("Guardado en Open Essential"); finish()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,7 +87,8 @@ class CaptureActivity : ComponentActivity() {
         if (restoredPhoto != null) { photoFile = restoredPhoto; mode = savedInstanceState.getString(KEY_MODE) ?: "busy" }
         else handle(intent)
         setContent {
-            SpaceTheme(App.instance.settings.theme) { Sheet() }
+            val theme by ThemeStore.theme.collectAsState()
+            SpaceTheme(theme) { Sheet() }
         }
     }
 

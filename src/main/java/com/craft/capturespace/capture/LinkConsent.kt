@@ -18,6 +18,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.craft.capturespace.App
+import com.craft.capturespace.ui.ThemeStore
+import com.craft.capturespace.ui.isDarkAppTheme
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -45,11 +47,8 @@ object LinkConsent {
                 onAnswer(fetch)
             }
         }
-        val dark = when (App.instance.settings.theme) {
-            1 -> false
-            2 -> true
-            else -> (a.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        }
+        val systemDark = (a.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val dark = isDarkAppTheme(ThemeStore.theme.value, systemDark)
         val surface = if (dark) Color.BLACK else Color.parseColor("#F5F5F5")
         val border = if (dark) Color.parseColor("#262626") else Color.parseColor("#E0E0E0")
         val textColor = if (dark) Color.WHITE else Color.parseColor("#111111")
