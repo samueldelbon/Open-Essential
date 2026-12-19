@@ -92,15 +92,14 @@ object CloudAi {
     fun summariseText(systemPrompt: String, userPrompt: String, json: Boolean = true): String? =
         request(systemPrompt, userPrompt, READ_TIMEOUT_MS, json = json)
 
-    /** True when the person explicitly asks to schedule/save/remember something. */
+    /** True when the person explicitly asks to create an event ("crear evento", "crea un evento", "creá un evento"). */
     fun hasExplicitCreateIntent(text: String): Boolean = TaskFinder.hasExplicitCommand(text)
 
     /**
-     * Reconciles the cloud reply with the person's own words. Models sometimes return
-     * "autoCreate": false even for an explicit command ("agéndalo", "guarda un evento",
-     * "pon un recordatorio", "avísame") and then Pipeline would keep the item only as a
-     * suggestion. When the source text explicitly commands the item, force autoCreate = true
-     * so Pipeline inserts the clean item (and, for an event/cita, syncs it as an event).
+     * Reconciles the cloud reply with the person's own words. Only when the source text contains
+     * the explicit "crear evento" / "crea un evento" / "creá un evento" trigger is autoCreate
+     * forced to true for the matching item; every other phrase stays a suggestion. Pipeline also
+     * computes this itself, so a model returning autoCreate = false cannot block a triggered event.
      */
     fun applyExplicitAutoCreate(o: JSONObject, sourceText: String) {
         if (sourceText.isBlank() || !hasExplicitCreateIntent(sourceText)) return

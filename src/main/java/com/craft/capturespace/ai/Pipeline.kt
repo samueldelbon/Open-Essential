@@ -752,9 +752,10 @@ object Pipeline {
         }
         repo.update(card.id, v)
 
-        // Tasks and events found in the capture are stored as suggestions by default. When the
-        // capture explicitly asks for one ("recuérdame…", "crea un evento…", "agenda…") and the
-        // setting is on, it is inserted directly as a real item with its reminder.
+        // Tasks and events found in the capture are stored as suggestions (suggested = true).
+        // Only an explicit "crear evento" / "crea un evento" / "creá un evento" inserts the event
+        // directly (suggested = false) and syncs it to the phone calendar; the model's autoCreate
+        // flag is never trusted for that decision.
         repo.deleteItemsForCard(card.id)
         val zone = ZoneId.systemDefault()
         val transcript = o.optString("transcript")
@@ -770,9 +771,9 @@ object Pipeline {
         if (sourceText.isNotBlank()) CloudAi.applyExplicitAutoCreate(o, sourceText)
         var createdReminder = false
         var createdEvent = false
-        val shouldAutoCreate = { modelFlag: Boolean, title: String ->
+        val shouldAutoCreate = { title: String ->
             if (!autoCreateEnabled) false
-            else if (sourceText.isBlank()) modelFlag
+            else if (sourceText.isBlank()) false
             else TaskFinder.isExplicitFor(sourceText, title)
         }
         val addPlanItem = { kind: String, title: String, start: Long?, end: Long?, allDay: Boolean, location: String, auto: Boolean ->
@@ -813,9 +814,10 @@ object Pipeline {
                 if (title.isEmpty() || TaskFinder.isCommandIntro(title) || NotesCleaner.isFiller(title) ||
                     !seen.add("task:" + title.lowercase(Locale.ROOT))) return@forEach
                 val due = check.task(t.optString("due").ifBlank { t.optString("start") })
-                val auto = shouldAutoCreate(t.optBoolean("autoCreate", false), title)
-                // A cita/turno/reunión with a time is an EVENT even if the model listed it in tasks.
-                val kind = if (due != null && TaskFinder.isEventLike(title)) "event" else "task"
+                val auto = shouldAutoCreate(title)
+                // A cita/turno/reunión with a time is an EVENT even if the model listed it in tasks;
+                // an item forced by "crear evento" is the event that phrase asked for.
+                val kind = if (auto || (due != null && TaskFinder.isEventLike(title))) "event" else "task"
                 addPlanItem(kind, title, due?.first, null, due?.second ?: false, "", auto)
             }
         }
@@ -826,7 +828,7 @@ object Pipeline {
             val end = parseWhen(e.optString("end"), zone)?.takeIf { start != null && !start.second }
             val allDay = start?.second ?: false
             val endMs = end?.first?.takeIf { s -> start == null || s > start.first }
-            val auto = shouldAutoCreate(e.optBoolean("autoCreate", false), title)
+            val auto = shouldAutoCreate(title)
             addPlanItem("event", title, start?.first, endMs, allDay, e.optString("location").trim(), auto)
         }
         // A voice note often says the task out loud ("mañana trabajar en X", "pon una alarma a

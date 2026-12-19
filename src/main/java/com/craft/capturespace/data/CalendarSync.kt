@@ -26,7 +26,7 @@ object CalendarSync {
 
     fun shouldSync(ctx: Context): Boolean {
         val s = App.instance.settings
-        return s.calendarSync && s.calendarId > 0 && hasPermissions(ctx)
+        return s.calendarSync && hasPermissions(ctx) && pickCalendarId(ctx) > 0
     }
 
     fun listCalendars(ctx: Context): List<CalendarInfo> {

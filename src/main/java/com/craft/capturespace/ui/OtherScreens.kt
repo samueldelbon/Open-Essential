@@ -222,7 +222,7 @@ fun CollectionScreen(nav: Nav, id: Long) {
             IconButton(Ico.Trash, { remove = true }, description = "Eliminar colección")
         }
         val list = cards ?: return@Column
-        if (list.isEmpty()) EmptyState("VACÍO", "Aún no hay capturas en esta colección. Abre una captura y elige Añadir a colección.", Modifier.padding(top = 60.dp))
+        if (list.isEmpty()) EmptyState("VACIO", "Aún no hay capturas en esta colección. Abre una captura y elige Añadir a colección.", Modifier.padding(top = 60.dp))
         LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(gridColumns()), contentPadding = PaddingValues(12.dp),
             verticalItemSpacing = 10.dp, horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -277,7 +277,7 @@ fun TrashScreen(nav: Nav) {
         TopBar("Papelera", nav) { if (!cards.isNullOrEmpty()) IconButton(Ico.Trash, { emptyAll = true }, description = "Vaciar papelera") }
         Text("Las capturas se eliminarán permanentemente después de $TRASH_DAYS días", color = t.text3, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp))
         val list = cards ?: return@Column
-        if (list.isEmpty()) EmptyState("VACÍO", "No hay nada que ver aquí", Modifier.padding(top = 60.dp))
+        if (list.isEmpty()) EmptyState("VACIO", "No hay nada que ver aquí", Modifier.padding(top = 60.dp))
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(list, key = { it.id }) { c ->
                 val left = TRASH_DAYS - ((System.currentTimeMillis() - (c.deletedAt ?: 0)) / 86_400_000L).toInt()

@@ -24,32 +24,28 @@ object TaskFinder {
             """presentar|organizar|comenzar|empezar|continuar|actualizar|responder|confirmar|""" +
             """turno|turnos|cita|reunión|reunion|clase|clases|guardia|entrenamiento|partido|examen|compromiso|evento)\b"""
     )
+    /** Acciones o compromisos reales, sin sustantivos de evento ("turno", "cita"...). */
+    private val actionVerb = Regex(
+        """(?i)\b(tengo|tienes|hay|debo|debería|deberia|voy\s+a|vamos\s+a|quiero|necesito|""" +
+            """trabajar|hacer|llamar|comprar|enviar|escribir|ir\s+a|ir\s+al|recoger|pagar|reservar|preparar|""" +
+            """terminar|revisar|estudiar|limpiar|cocinar|hablar|mandar|buscar|reunirme|visitar|entregar|""" +
+            """presentar|organizar|comenzar|empezar|continuar|actualizar|responder|confirmar)\b"""
+    )
     private val asks = Regex(
         """(?i)\b(pon(?:me|er|ga)?|crea(?:me)?|añade|anade|agrega|programa|establece|recuérdame|recuerdame|recordar|avísame|avisame|""" +
             """guarda(?:me)?|guardo|guardar|anota(?:me)?|anoto|anotar|apunta(?:me)?|apunto|apuntar)\b"""
     )
     private val rememberAsk = Regex("""(?i)\b(recuérdame|recuerdame|recordatorio|avísame|avisame)\b""")
-    private val explicitCommand = Regex(
-        """(?i)(?:\b(?:recuérdame|recuerdame|recordarme|que\s+me\s+recuerdes|avísame|avisame|agéndame|agendame|agéndalo|agendalo|""" +
-            """agéndala|agendala|agéndalos|agendalos|agéndalas|agendalas|""" +
-            """guárdalo|guardalo|guárdala|guardala|anótalo|anotalo|anótala|anotala|apúntalo|apuntalo|apúntala|apuntala|""" +
-            """recuérdalo|recordalo|recuérdala|recordala|agendar)\b|""" +
-            """(?:^|[.!?;]\s*|\b(?:por\s+favor|oye|vale)\s+)agenda\b|""" +
-            """\b(?:crea|crear|créame|creame|añade|anade|añádeme|anádeme|agrega|agrégame|agregame|pon|ponme|programa|programame|""" +
-            """guarda|guardo|guardar|guárdame|guardame|anota|anoto|anotar|anótame|anotame|apunta|apunto|apuntar|apúntame|apuntame)\b""" +
-            """(?:\s+\S+){0,3}?\s+(?:recordatorio|tarea|evento|cita|reunión|reunion|alarma|aviso)\b)"""
-    )
-    private val anaphoricCommand = Regex(
-        """(?i)\b(?:agéndalo|agendalo|agéndala|agendala|agéndalos|agendalos|agéndalas|agendalas|""" +
-            """guárdalo|guardalo|guárdala|guardala|anótalo|anotalo|anótala|anotala|apúntalo|apuntalo|apúntala|apuntala|""" +
-            """recuérdalo|recordalo|recuérdala|recordala)\b"""
-    )
-    private val fillerWrappers = Regex("""(?i)\b(?:por\s+favor|vale|oye|eh|bueno|sí|si)\b""")
+    /**
+     * The only trigger that creates an item directly and syncs it to the calendar: an explicit
+     * "crear evento" / "crea un evento" / "creá un evento". The text is normalised first, so the
+     * accented form and punctuation do not matter; every other phrase stays a suggestion.
+     */
+    private val createEventCommand = Regex("""\b(?:crea|crear)\s+(?:(?:un|una|el|la|mi)\s+)?evento\b""")
     private val eventNoun = Regex(
         """(?i)\b(turno|turnos|cita|citas|reunión|reunion|reuniones|evento|eventos|clase|clases|guardia|entrenamiento|""" +
             """partido|examen|compromiso|reserva|entrevista|recordatorio|alarma|aviso)\b"""
     )
-    private val notifyAsk = Regex("""(?i)\b(avísame|avisame)\b""")
     private val commandTitle = Regex(
         """(?i)^(?:crea(?:me)?|crear|añade(?:me)?|anade(?:me)?|añadir|agrega(?:me)?|agregar|pon(?:me)?|poner|programa(?:me)?|""" +
             """guarda(?:me)?|guardo|guardar|guárdame|guardame|anota(?:me)?|anoto|anotar|anótame|anotame|apunta(?:me)?|apunto|apuntar|apúntame|apuntame|""" +
@@ -85,10 +81,8 @@ object TaskFinder {
     private fun splitSentences(text: String): List<String> =
         text.split(sentences).map { it.trim().trim('-', '*', '"', '“', '”', ' ') }.filter { it.isNotEmpty() }
 
-    private fun isPureAnaphoricCommand(sentence: String): Boolean =
-        anaphoricCommand.containsMatchIn(sentence) &&
-            sentence.replace(anaphoricCommand, "").replace(fillerWrappers, "")
-                .trim { it in " .,;:!?-" }.isEmpty()
+    private fun isCreateEventCommand(text: String): Boolean =
+        createEventCommand.containsMatchIn(TextSearch.normalise(text))
 
     private fun findFutureWord(sentence: String): MatchResult? =
         future.findAll(sentence).firstOrNull { m ->
@@ -101,10 +95,14 @@ object TaskFinder {
         val parts = splitSentences(text)
         for ((index, sentence) in parts.withIndex()) {
             if (sentence.length < 4) continue
-            val nextIsAnaphora = parts.getOrNull(index + 1)?.let(::isPureAnaphoricCommand) == true
             val date = findFutureWord(sentence)
             val hasExplicitDate = date != null || WhenFinder.find(sentence, now, 1).isNotEmpty()
-            val explicit = explicitCommand.containsMatchIn(sentence) || (nextIsAnaphora && hasExplicitDate)
+            // Only "crear evento" creates directly. When it is a command on its own ("Crea un evento."),
+            // it refers to the appointment in the sentence next to it.
+            val triggerHere = isCreateEventCommand(sentence)
+            val triggerNearby = listOfNotNull(parts.getOrNull(index - 1), parts.getOrNull(index + 1))
+                .any(::isCreateEventCommand)
+            val explicit = triggerHere || (triggerNearby && eventNoun.containsMatchIn(sentence))
             val asked = (alarmNoun.containsMatchIn(sentence) &&
                 (asks.containsMatchIn(sentence) || timeIn(sentence) != null)) ||
                 rememberAsk.containsMatchIn(sentence)
@@ -133,16 +131,13 @@ object TaskFinder {
                         else -> continue
                     }
                 }
-                hasExplicitDate && action.containsMatchIn(sentence) -> {
+                hasExplicitDate && (actionVerb.containsMatchIn(sentence) || explicit) -> {
                     Pending(title(sentence, stripLead = true), due(sentence, now, nearbyTime(parts, index)), explicit)
                 }
                 else -> continue
             }
             if (pending.title.isNotBlank() && !isCommandIntro(pending.title)) {
-                val kind = if (pending.autoCreate && pending.due.isNotBlank() &&
-                    (eventNoun.containsMatchIn(sentence) || nextIsAnaphora ||
-                        anaphoricCommand.containsMatchIn(sentence) || notifyAsk.containsMatchIn(sentence))
-                ) "event" else "task"
+                val kind = if (pending.autoCreate) "event" else "task"
                 out.putIfAbsent(TextSearch.normalise(pending.title), pending.copy(kind = kind))
             }
         }
@@ -162,22 +157,29 @@ object TaskFinder {
         return prev?.let(::timeIn) ?: next?.let(::timeIn)
     }
 
-    fun hasExplicitCommand(text: String): Boolean =
-        splitSentences(text).any { explicitCommand.containsMatchIn(it) }
+    fun hasExplicitCommand(text: String): Boolean = isCreateEventCommand(text)
 
     fun isExplicitFor(text: String, title: String): Boolean {
         val parts = splitSentences(text)
-        if (parts.none { explicitCommand.containsMatchIn(it) }) return false
+        val triggers = parts.indices.filter { isCreateEventCommand(parts[it]) }
+        if (triggers.isEmpty()) return false
         val words = TextSearch.normalise(title).split(' ').filter { it.length > 2 }
         if (words.isEmpty()) return true
-        // Evaluar oración por oración para que un comando en una frase no active autoCreate en otra distinta
-        return parts.withIndex().any { (idx, sentence) ->
-            val nextIsAnaphora = parts.getOrNull(idx + 1)?.let(::isPureAnaphoricCommand) == true
-            val sentenceExplicit = explicitCommand.containsMatchIn(sentence) || nextIsAnaphora
-            if (!sentenceExplicit) return@any false
+        fun sharesWord(sentence: String): Boolean {
             val sWords = TextSearch.normalise(sentence).split(' ')
-            words.any { w -> sWords.any { s -> s == w || TextSearch.stem(s) == TextSearch.stem(w) } } ||
-                (nextIsAnaphora && eventNoun.containsMatchIn(sentence))
+            return words.any { w -> sWords.any { s -> s == w || TextSearch.stem(s) == TextSearch.stem(w) } }
+        }
+        // Only "crear evento" / "crea un evento" / "creá un evento" auto-creates. A command in one
+        // sentence does not lift another unrelated phrase out of suggestions.
+        return triggers.any { idx ->
+            val trigger = parts[idx]
+            if (sharesWord(trigger)) return@any true
+            // The command on its own ("Crea un evento.") can only describe the item from its text.
+            if (parts.size == 1) return@any true
+            // As a separate sentence it refers to the appointment/event in the sentence next to it.
+            listOfNotNull(parts.getOrNull(idx - 1), parts.getOrNull(idx + 1)).any { adjacent ->
+                eventNoun.containsMatchIn(adjacent) && sharesWord(adjacent)
+            }
         }
     }
 

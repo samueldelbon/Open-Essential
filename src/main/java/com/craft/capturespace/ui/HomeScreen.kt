@@ -57,6 +57,7 @@ import com.craft.capturespace.capture.LinkPreview
 import com.craft.capturespace.data.CalendarEventItem
 import com.craft.capturespace.data.CalendarReader
 import com.craft.capturespace.data.Card
+import com.craft.capturespace.data.CollectionInfo
 import com.craft.capturespace.data.Notices
 import com.craft.capturespace.data.PlanItem
 import com.craft.capturespace.data.Reminders
@@ -156,6 +157,32 @@ private fun <T> repoTableState(table: Repo.Table, vararg keys: Any?, load: (Repo
 }
 
 /**
+ * Last successful result for a table, tagged with the table's change counter. Re-entering a tab
+ * reuses it, so existing rows never flash blank while the query reruns: when the counter still
+ * matches nothing is queried at all, and when it moved the old rows stay on screen until the
+ * fresh ones arrive (stale-while-revalidate).
+ */
+private class TableCache<T> {
+    var version: Int = -1
+    var value: T? = null
+}
+
+@Composable
+private fun <T> cachedTableState(table: Repo.Table, cache: TableCache<T>, load: (Repo) -> T): State<T?> {
+    val repo = App.instance.repo
+    val ver by repo.changesFor(table).collectAsState()
+    val state = remember { mutableStateOf(cache.value) }
+    LaunchedEffect(ver) {
+        if (cache.version == ver) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) { load(repo) }
+        state.value = loaded
+        cache.value = loaded
+        cache.version = ver
+    }
+    return state
+}
+
+/**
  * Round shortcut to the Messages inbox, with an amber badge while there are pending messages.
  * It floats next to the capture button in the Bento header.
  */
@@ -190,7 +217,7 @@ private fun MessagesShortcut(count: Int, onClick: () -> Unit, modifier: Modifier
 
 /**
  * The bottom bar of the current Essential Space layout: a round button on the left (settings, where
- * the original has the account picture), a pill switching between "For you" and "Library" (the
+ * the original has the account picture), a pill switching between "Inicio" and "Biblioteca" (the
  * selected side shows its name, the other only its icon), and a round search button on the right.
  */
 @Composable
@@ -209,7 +236,7 @@ private fun BottomNav(tab: Int, onTab: (Int) -> Unit, onSettings: () -> Unit, on
             Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(50)).background(t.chip).padding(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            listOf("Para ti", "Biblioteca").forEachIndexed { i, label ->
+            listOf("Inicio", "Biblioteca").forEachIndexed { i, label ->
                 val on = tab == i || (i == 0 && tab >= 2)
                 Box(
                     Modifier.weight(if (on) 2f else 1f).fillMaxHeight().clip(RoundedCornerShape(50))
@@ -254,6 +281,10 @@ fun CaptureBar(onNote: () -> Unit, onPhoto: () -> Unit, onVoice: () -> Unit) {
 }
 
 // ---------- Bento home ----------
+
+private val homeCardsCache = TableCache<List<Card>>()
+private val homeConfirmedCache = TableCache<List<PlanItem>>()
+private val homeSuggestedCache = TableCache<List<PlanItem>>()
 
 /**
  * The "Inicio" page: a technical header, the day's agenda, four quick capture actions, the
@@ -302,12 +333,19 @@ private fun BentoHome(nav: Nav, dayOpen: Boolean, onCloseDay: () -> Unit) {
     LaunchedEffect(calendarGranted, calendarRefresh) {
         calendarEvents = if (calendarGranted) CalendarReader.readTodayEvents(ctx) else emptyList()
     }
-    val cards by repoTableState(Repo.Table.CARDS) { it.cards() }
-    val confirmed by repoTableState(Repo.Table.ITEMS) { it.items() }
-    val suggested by repoTableState(Repo.Table.ITEMS) { it.suggestedItems() }
-    val all = cards ?: return
-    val confirmedItems = confirmed ?: return
-    val suggestedItems = suggested ?: return
+    val cards by cachedTableState(Repo.Table.CARDS, homeCardsCache) { it.cards() }
+    val confirmed by cachedTableState(Repo.Table.ITEMS, homeConfirmedCache) { it.items() }
+    val suggested by cachedTableState(Repo.Table.ITEMS, homeSuggestedCache) { it.suggestedItems() }
+    val all = cards
+    val confirmedItems = confirmed
+    val suggestedItems = suggested
+    if (all == null || confirmedItems == null || suggestedItems == null) {
+        // First load only: the caches above keep this from happening when coming back to the tab.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = t.amber, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+        }
+        return
+    }
     val plan = remember(confirmedItems, suggestedItems) { confirmedItems + suggestedItems }
 
     val todayStart = startOfToday()
@@ -437,7 +475,7 @@ private fun BentoHome(nav: Nav, dayOpen: Boolean, onCloseDay: () -> Unit) {
         }
 
         item(key = "recent-title") {
-            BentoSection("RECIENTES", "VER TODO") { nav.homeTab = 1 }
+            BentoSection("RECIENTES", "VER TODO", onAction = { nav.homeTab = 1 })
         }
         if (recent.isEmpty()) {
             item(key = "recent-empty") {
@@ -1069,15 +1107,19 @@ private fun cardStatusColor(card: Card, t: Tones): Color = when (card.status) {
     else -> t.text3
 }
 
+private val libraryCardsCache = TableCache<List<Card>>()
+private val libraryCollectionsCache = TableCache<List<CollectionInfo>>()
+private val libraryPlanCache = TableCache<List<PlanItem>>()
+
 @Composable
 private fun LibraryTab(nav: Nav) {
     val t = LocalTones.current
     val ctx = LocalContext.current
     val settings = App.instance.settings
     var filter by rememberSaveable { mutableStateOf("all") }
-    val cards by repoTableState(Repo.Table.CARDS) { it.cards() }
-    val colsState by repoTableState(Repo.Table.COLLECTIONS) { it.collections() }
-    val planState by repoTableState(Repo.Table.ITEMS) { it.items() + it.suggestedItems() }
+    val cards by cachedTableState(Repo.Table.CARDS, libraryCardsCache) { it.cards() }
+    val colsState by cachedTableState(Repo.Table.COLLECTIONS, libraryCollectionsCache) { it.collections() }
+    val planState by cachedTableState(Repo.Table.ITEMS, libraryPlanCache) { it.items() + it.suggestedItems() }
     val cols = colsState.orEmpty()
     val taskCardIds = remember(planState) {
         planState.orEmpty()
@@ -1089,7 +1131,13 @@ private fun LibraryTab(nav: Nav) {
     var addTo by remember { mutableStateOf<List<Long>?>(null) }
     var collapsedGroups by rememberSaveable { mutableStateOf("") }
     val collapsed = collapsedGroups.split(',').filter { it.isNotEmpty() }.toSet()
-    val list = cards ?: return
+    val list = cards
+    if (list == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = t.amber, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+        }
+        return
+    }
     val shown = remember(list, filter) {
         when (filter) {
             "image" -> list.filter { it.type == TYPE_IMAGE }
@@ -1127,7 +1175,7 @@ private fun LibraryTab(nav: Nav) {
             }
         }
         if (list.isEmpty()) {
-            EmptyState("VACÍO", "Pulsa dos veces el botón de bajar volumen para capturar la pantalla, manténlo pulsado para grabar una nota de voz o usa la barra de abajo. Tus capturas aparecerán aquí.", Modifier.padding(top = 60.dp))
+            EmptyState("VACIO", "Pulsa dos veces el botón de bajar volumen para capturar la pantalla, manténlo pulsado para grabar una nota de voz o usa la barra de abajo. Tus capturas aparecerán aquí.", Modifier.padding(top = 60.dp))
             return@Column
         }
         LazyColumn(
@@ -1593,7 +1641,7 @@ fun CreateCollectionDialog(onDone: (Long?) -> Unit) {
 private fun TasksTab() {
     val t = LocalTones.current
     val ctx = LocalContext.current
-    val items by repoTableState(Repo.Table.ITEMS) { it.items() }
+    val items by repoTableState(Repo.Table.ITEMS) { it.items() + it.suggestedItems() }
     var editing by remember { mutableStateOf<PlanItem?>(null) }
     var showDone by rememberSaveable { mutableStateOf(false) }
     val all = items ?: return
@@ -1601,7 +1649,12 @@ private fun TasksTab() {
     val now = System.currentTimeMillis()
     val events = remember(all, todayStart) {
         val at = System.currentTimeMillis()
-        all.filter { it.kind == "event" && !it.done && (it.end ?: it.start ?: at) >= todayStart }
+        all
+            .filter { it.kind == "event" && !it.done && (it.end ?: it.start ?: at) >= todayStart }
+            .sortedWith(
+                compareBy<PlanItem> { it.start ?: Long.MAX_VALUE }
+                    .thenByDescending { it.created }
+            )
     }
     val tasks = remember(all) { all.filter { it.kind == "task" && !it.done } }
     val doneOrPast = remember(all, todayStart) {
@@ -1690,6 +1743,7 @@ private fun ItemRow(item: PlanItem, onEdit: () -> Unit) {
     ) {
         if (item.kind == "task") {
             Checkbox(item.done, { done ->
+                if (item.suggested) repo.confirmItem(item.id)
                 repo.setItemDone(item.id, done)
                 if (done) Reminders.cancel(ctx, item.id) else Reminders.schedule(ctx, item.copy(done = false))
             })
@@ -1711,6 +1765,7 @@ private fun ItemRow(item: PlanItem, onEdit: () -> Unit) {
                 if (item.kind == "task") DropdownMenuItem(text = { Text(if (item.done) "Marcar como no completada" else "Marcar como completada") }, onClick = {
                     menu = false
                     val done = !item.done
+                    if (item.suggested) repo.confirmItem(item.id)
                     repo.setItemDone(item.id, done)
                     if (done) Reminders.cancel(ctx, item.id) else Reminders.schedule(ctx, item.copy(done = false))
                 })

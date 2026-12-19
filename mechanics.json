@@ -188,12 +188,12 @@
                    },
                    {
                        "name":  "yellow",
-                       "value":  "#FFC700",
+                       "value":  "#F5C400",
                        "source":  "original resource table"
                    },
                    {
                        "name":  "hint_background",
-                       "value":  "#19FFC700",
+                       "value":  "#1AF5C400",
                        "source":  "original resource table"
                    },
                    {

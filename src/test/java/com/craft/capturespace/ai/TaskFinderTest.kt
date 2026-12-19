@@ -78,17 +78,17 @@ class TaskFinderTest {
         assertEquals(java.time.LocalTime.of(10, 0), f.time)
     }
 
-    @Test fun explicitReminderWithOnlyATimeUsesTodayOrTomorrow() {
+    @Test fun reminderPhraseWithOnlyATimeIsOnlyASuggestion() {
         val today = TaskFinder.find("recuérdame llamar al banco a las 10", now)
         assertEquals(1, today.size)
         assertEquals("Llamar al banco a las 10", today[0].title)
         assertEquals("2026-12-12T10:00", today[0].due)
-        assertTrue(today[0].autoCreate)
+        assertFalse(today[0].autoCreate)
 
         val tomorrow = TaskFinder.find("recuérdame llamar al banco a las 10", now.withHour(11))
         assertEquals(1, tomorrow.size)
         assertEquals("2026-12-13T10:00", tomorrow[0].due)
-        assertTrue(tomorrow[0].autoCreate)
+        assertFalse(tomorrow[0].autoCreate)
     }
 
     @Test fun alarmWithOnlyATimeBecomesAPendingTask() {
@@ -104,20 +104,51 @@ class TaskFinderTest {
         assertTrue(TaskFinder.find("el lunes a las 10", now).isEmpty())
     }
 
-    @Test fun explicitReminderCommandIsCleanedAndScheduled() {
+    @Test fun reminderCommandIsCleanedButOnlySuggested() {
         val tasks = TaskFinder.find("crea un recordatorio para llamar al médico mañana a las 9", now)
         assertEquals(1, tasks.size)
         assertEquals("Llamar al médico mañana a las 9", tasks[0].title)
         assertEquals("2026-12-13T09:00", tasks[0].due)
-        assertTrue(tasks[0].autoCreate)
-        assertEquals("event", tasks[0].kind)
+        assertFalse(tasks[0].autoCreate)
+        assertEquals("task", tasks[0].kind)
     }
 
-    @Test fun explicitReminderWithWeekdayAndNoTime() {
+    @Test fun reminderWithWeekdayAndNoTimeIsOnlySuggested() {
         val tasks = TaskFinder.find("pon un recordatorio para pagar la luz el lunes", now)
         assertEquals(1, tasks.size)
         assertEquals("Pagar la luz el lunes", tasks[0].title)
         assertEquals("2026-12-14", tasks[0].due)
+        assertFalse(tasks[0].autoCreate)
+    }
+
+    @Test fun onlyCreateEventPhraseAutoCreatesAndSyncsAnEvent() {
+        val tasks = TaskFinder.find("Crea un evento para el dentista mañana a las 9", now)
+        assertEquals(1, tasks.size)
+        assertEquals("2026-12-13T09:00", tasks[0].due)
         assertTrue(tasks[0].autoCreate)
+        assertEquals("event", tasks[0].kind)
+
+        assertTrue(TaskFinder.hasExplicitCommand("Quiero crear evento mañana"))
+        assertTrue(TaskFinder.hasExplicitCommand("Crea un evento mañana"))
+        assertTrue(TaskFinder.hasExplicitCommand("Creá un evento mañana"))
+    }
+
+    @Test fun explicitCreateEventCommandMatchesRelatedItemInAnotherSentence() {
+        assertTrue(TaskFinder.isExplicitFor("Tengo cita con el dentista mañana. Crea un evento.", "Cita con el dentista"))
+        assertTrue(TaskFinder.isExplicitFor("Crea un evento. Tengo cita con el dentista mañana.", "Cita con el dentista"))
+    }
+
+    @Test fun phrasesWithoutCreateEventTriggerStaySuggestions() {
+        assertFalse(TaskFinder.isExplicitFor("Tengo turno el martes", "Turno el martes"))
+        assertFalse(TaskFinder.isExplicitFor("agendar", "Agendar"))
+        assertFalse(TaskFinder.isExplicitFor("recordame", "Recordame"))
+        assertFalse(TaskFinder.isExplicitFor("Recuérdame llamar a Ana. Mañana comprar pan.", "Comprar pan"))
+        assertFalse(TaskFinder.isExplicitFor("Tengo un turno con el dentista mañana. Agéndalo.", "Turno con el dentista"))
+        assertFalse(TaskFinder.hasExplicitCommand("recuérdame llamar a Ana"))
+        assertFalse(TaskFinder.hasExplicitCommand("agéndalo"))
+    }
+
+    @Test fun commandInAnotherSentenceDoesNotMatchUnrelatedItem() {
+        assertFalse(TaskFinder.isExplicitFor("Recuérdame llamar a Ana. Mañana comprar pan.", "Comprar pan"))
     }
 }

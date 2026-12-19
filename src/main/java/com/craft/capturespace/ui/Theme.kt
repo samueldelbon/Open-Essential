@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.text.Normalizer
 
 /** Selectable Bento themes. SYSTEM follows the phone's dark/light setting. */
 enum class AppTheme { SYSTEM, LIGHT, DARK, GRAPHITE, WARM_PAPER }
@@ -243,6 +244,12 @@ private val Glyphs: Map<Char, IntArray> = mapOf(
     '?' to intArrayOf(0x0E, 0x11, 0x01, 0x02, 0x04, 0, 0x04),
 )
 
+private val CombiningMarks = Regex("\\p{M}+")
+
+/** Folds accents to their base letters so the 5x7 alphabet never falls back to "?". */
+private fun dotGlyphsText(text: String): String =
+    Normalizer.normalize(text.uppercase(), Normalizer.Form.NFD).replace(CombiningMarks, "")
+
 /** Text drawn as dots, for headings and empty states. */
 @Composable
 fun DotText(
@@ -252,7 +259,7 @@ fun DotText(
     gap: Dp = 1.3.dp,
     color: Color = LocalTones.current.text,
 ) {
-    val up = text.uppercase()
+    val up = dotGlyphsText(text)
     val cols = if (up.isEmpty()) 0 else up.length * 6 - 1
     val step = dot + gap
     Canvas(modifier.size(width = step * cols, height = step * 7)) {
