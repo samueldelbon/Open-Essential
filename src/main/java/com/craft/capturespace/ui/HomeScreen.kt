@@ -37,9 +37,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -73,8 +79,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.TextStyle
 import java.util.Calendar
 import java.util.Date
+import java.util.Locale
 
 @Composable
 fun HomeScreen(nav: Nav) {
@@ -1646,6 +1657,9 @@ private fun TasksTab() {
     var showDone by rememberSaveable { mutableStateOf(false) }
     val all = items ?: return
     val todayStart = startOfToday()
+    val today = remember(todayStart) {
+        Instant.ofEpochMilli(todayStart).atZone(ZoneId.systemDefault()).toLocalDate()
+    }
     val now = System.currentTimeMillis()
     val events = remember(all, todayStart) {
         val at = System.currentTimeMillis()
@@ -1655,6 +1669,11 @@ private fun TasksTab() {
                 compareBy<PlanItem> { it.start ?: Long.MAX_VALUE }
                     .thenByDescending { it.created }
             )
+    }
+    val eventGroups = remember(events, today) {
+        events.groupBy { item ->
+            item.start?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+        }
     }
     val tasks = remember(all) { all.filter { it.kind == "task" && !it.done } }
     val doneOrPast = remember(all, todayStart) {
@@ -1688,7 +1707,24 @@ private fun TasksTab() {
             SectionLabel("Eventos")
         }
         if (events.isEmpty()) item { Text("No hay eventos aquí", color = t.text3, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
-        items(events, key = { "e${it.id}" }) { ItemRow(it, onEdit = { editing = it }) }
+        eventGroups.forEach { (date, groupEvents) ->
+            item(key = "eh-${date ?: "sin-fecha"}") {
+                Text(
+                    eventGroupLabel(date, today, EventLocale),
+                    color = t.text3, fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                )
+            }
+            items(groupEvents, key = { "e${it.id}" }) { item ->
+                ItemRow(
+                    item = item,
+                    onEdit = { editing = item },
+                    subtitle = eventRowSubtitle(ctx, item, today),
+                    suggestedEventStyle = true,
+                )
+            }
+        }
         item { Spacer(Modifier.height(8.dp)); SectionLabel("Tareas") }
         if (tasks.isEmpty()) item { Text("No hay tareas disponibles actualmente", color = t.text3, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
         items(tasks, key = { "t${it.id}" }) { ItemRow(it, onEdit = { editing = it }) }
@@ -1732,13 +1768,23 @@ fun whenLabel(ctx: android.content.Context, item: PlanItem): String {
 }
 
 @Composable
-private fun ItemRow(item: PlanItem, onEdit: () -> Unit) {
+private fun ItemRow(
+    item: PlanItem,
+    onEdit: () -> Unit,
+    subtitle: String? = null,
+    suggestedEventStyle: Boolean = false,
+) {
     val t = LocalTones.current
     val ctx = LocalContext.current
     val repo = App.instance.repo
     var menu by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
+    val suggestedEvent = suggestedEventStyle && item.suggested
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(t.card).clickable(onClick = onEdit).padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().clip(shape).background(t.card)
+            .then(if (suggestedEvent) Modifier.suggestedDashedBorder(t.amber) else Modifier)
+            .clickable(onClick = onEdit)
+            .padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (item.kind == "task") {
@@ -1752,7 +1798,36 @@ private fun ItemRow(item: PlanItem, onEdit: () -> Unit) {
         }
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
             Text(item.title, color = t.text, fontSize = 15.sp, textDecoration = if (item.done) TextDecoration.LineThrough else null, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(listOf(whenLabel(ctx, item), item.location).filter { it.isNotBlank() }.joinToString(" · "), color = t.text3, fontSize = 12.sp)
+            Text(
+                subtitle ?: listOf(whenLabel(ctx, item), item.location).filter { it.isNotBlank() }.joinToString(" · "),
+                color = t.text3, fontSize = 12.sp
+            )
+            if (suggestedEvent) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "• IA SUGERIDO",
+                    color = t.amber, fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp, letterSpacing = 0.8.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(t.amber.copy(alpha = 0.12f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
+        if (suggestedEvent) {
+            Box(
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(t.amber.copy(alpha = 0.12f))
+                    .border(1.dp, t.amber.copy(alpha = 0.5f), RoundedCornerShape(50))
+                    .clickable(onClickLabel = "Añadir evento sugerido") {
+                        Haptics.tap(ctx)
+                        repo.confirmItem(item.id)?.let { Reminders.schedule(ctx, it) }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text("Añadir", color = t.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+            Spacer(Modifier.width(2.dp))
         }
         Box {
             IconButton(Ico.More, { menu = true }, description = "Más")
@@ -1782,6 +1857,54 @@ private fun ItemRow(item: PlanItem, onEdit: () -> Unit) {
             }
         }
     }
+}
+
+private val EventLocale = Locale.forLanguageTag("es-AR")
+
+private fun Modifier.suggestedDashedBorder(color: Color): Modifier = drawBehind {
+    val stroke = 1.dp.toPx()
+    val inset = stroke / 2f
+    drawRoundRect(
+        color = color.copy(alpha = 0.55f),
+        topLeft = Offset(inset, inset),
+        size = Size(size.width - stroke, size.height - stroke),
+        cornerRadius = CornerRadius(14.dp.toPx() - inset),
+        style = Stroke(
+            width = stroke,
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
+        )
+    )
+}
+
+private fun eventDayMonth(date: LocalDate, locale: Locale): String {
+    val weekday = date.dayOfWeek.getDisplayName(TextStyle.FULL, locale)
+        .replaceFirstChar { it.uppercase(locale) }
+    val month = date.month.getDisplayName(TextStyle.SHORT, locale).removeSuffix(".")
+    return "$weekday ${date.dayOfMonth} $month"
+}
+
+private fun eventDateLabel(date: LocalDate, today: LocalDate, locale: Locale): String =
+    eventDayMonth(date, locale) + if (date.year == today.year) "" else " ${date.year}"
+
+private fun eventGroupLabel(date: LocalDate?, today: LocalDate, locale: Locale): String = when (date) {
+    null -> "SIN FECHA"
+    today -> "HOY · ${eventDayMonth(date, locale)}"
+    today.plusDays(1) -> "MAÑANA · ${eventDayMonth(date, locale)}"
+    else -> eventDateLabel(date, today, locale).uppercase(locale)
+}
+
+private fun eventRowSubtitle(ctx: android.content.Context, item: PlanItem, today: LocalDate): String {
+    val start = item.start
+    val main = when {
+        start == null -> "Sin especificar"
+        else -> {
+            val date = Instant.ofEpochMilli(start).atZone(ZoneId.systemDefault()).toLocalDate()
+            val time = if (item.allDay) "Todo el día" else eventTimeLabel(start)
+            if (date == today || date == today.plusDays(1)) time
+            else "$time · ${eventDateLabel(date, today, EventLocale)}"
+        }
+    }
+    return listOf(main, item.location).filter { it.isNotBlank() }.joinToString(" · ")
 }
 
 fun addToCalendar(ctx: android.content.Context, item: PlanItem) {
